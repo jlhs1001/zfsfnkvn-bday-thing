@@ -1,0 +1,3092 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Elephant vs Lions</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+
+        body {
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+        }
+
+        canvas {
+            image-rendering: pixelated;
+            image-rendering: -moz-crisp-edges;
+            image-rendering: crisp-edges;
+        }
+    </style>
+    <!-- Pixi.js -->
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@8.x/dist/pixi.min.js"></script>
+</head>
+<body>
+    <script>
+        let app, world, camera, player, lions = [];
+        let grassTexture;
+        let loadedChunks = new Map(); // Track loaded chunks by key "x,y"
+        let loadingChunks = new Set(); // Track chunks currently being generated
+        let grassTilesetTexture, grassSpriteDefinitions;
+        let regularGrassSprites, floweryGrassSprites; // Cached grass type arrays
+        let decorationContainer; // Reference to decoration container for depth sorting
+        let uiContainer; // Reference to UI container for HUD elements
+        let stealthMeterText, stealthMeterBar; // UI elements for stealth meter
+        let staminaMeterText, staminaMeterBar; // UI elements for stamina meter
+        let playerPixelMask; // Cache of player's solid pixels
+        let carriedItem = null; // Currently carried ingredient item
+        let carriedItemIcon = null; // Visual icon above player's head
+        let allIngredients = []; // Track all ingredient sprites in the world
+        let pickupCooldown = 0; // Cooldown timer to prevent immediate re-pickup after dropping
+        let originAltars = []; // Track origin altars for ingredient placement
+        let allAltarPositions = []; // Track all altar positions (origin + chunk altars) for purple lion patrol
+        let lineContainer = null; // Container for altar connection lines
+        let cakeSprite = null; // Victory cake that appears when all ingredients collected
+        let victoryText = null; // Victory message displayed when player touches cake
+        let purpleLionDarknessOverlay = null; // Darkness overlay when purple lion is on screen
+        let purpleLionSpotlight = null; // Spotlight on player when purple lion active
+        let purpleLionOnScreenTimer = 0; // Timer for how long purple lion has been on screen
+        let purpleLionOffScreenTimer = 0; // Timer for how long purple lion has been off screen
+        let purpleLionDarknessActive = false; // Whether darkness effect is currently active
+        let purpleLionSpawned = false; // Track if purple lion has been spawned
+
+        // Touch controls
+        let touchStartPos = null; // Starting position of touch
+        let touchCurrentPos = null; // Current touch position
+        let isTouching = false; // Whether user is currently touching
+        const CHUNK_SIZE = 10; // 10x10 tiles per chunk
+        const CHUNK_LOAD_DISTANCE = 1; // Load chunks within 1 chunk radius (player + 8 surrounding = 9 chunks)
+        const TILES_PER_FRAME = 25; // Generate this many tiles per frame to avoid hitches
+
+        // Decoration chunk tracking
+        const loadedDecorationChunks = new Map(); // Map of chunk keys to decoration containers
+        const loadingDecorationChunks = new Set(); // Set of chunk keys currently being generated
+
+        async function initGame() {
+            // Create Pixi Application
+            app = new PIXI.Application();
+
+            await app.init({
+                width: window.innerWidth,
+                height: window.innerHeight,
+                backgroundColor: 0x4a7c35,
+                resizeTo: window,
+                antialias: false,
+                preference: 'webgl'
+            });
+
+            document.body.appendChild(app.canvas);
+
+            // Disable texture smoothing globally for crisp pixels (Pixi v8 API)
+            PIXI.TextureSource.defaultOptions.scaleMode = 'nearest';
+
+            // Create world container
+            world = new PIXI.Container();
+            world.sortableChildren = true; // Enable z-index sorting for layers
+            app.stage.addChild(world);
+
+            // Load external spritesheets
+            const grassTilesetTexture = await PIXI.Assets.load('Pixel Art Top Down - Basic v1.2.2/Texture/TX Tileset Grass.png');
+            const plantTexture = await PIXI.Assets.load('Pixel Art Top Down - Basic v1.2.2/Texture/TX Plant.png');
+            const propsTexture = await PIXI.Assets.load('Pixel Art Top Down - Basic v1.2.2/Texture/TX Props.png');
+            const propsWithShadowTexture = await PIXI.Assets.load('Pixel Art Top Down - Basic v1.2.2/Texture/Extra/TX Props with Shadow.png');
+
+            console.log('[Textures] Grass tileset:', grassTilesetTexture.width, 'x', grassTilesetTexture.height);
+            console.log('[Textures] Plant texture:', plantTexture.width, 'x', plantTexture.height);
+            console.log('[Textures] Props texture:', propsTexture.width, 'x', propsTexture.height);
+            console.log('[Textures] Props with Shadow:', propsWithShadowTexture.width, 'x', propsWithShadowTexture.height);
+
+            // Sprite definitions for TX Tileset Grass.png
+            const grassSpriteDefinitions = [
+                { name: 'regular_grass_1', x: 0, y: 0, width: 32, height: 32 },
+                { name: 'regular_grass_2', x: 32, y: 0, width: 32, height: 32 },
+                { name: 'regular_grass_3', x: 64, y: 0, width: 32, height: 32 },
+                { name: 'regular_grass_4', x: 96, y: 0, width: 32, height: 32 },
+                { name: 'regular_grass_5', x: 0, y: 32, width: 32, height: 32 },
+                { name: 'regular_grass_6', x: 32, y: 32, width: 32, height: 32 },
+                { name: 'regular_grass_7', x: 64, y: 32, width: 32, height: 32 },
+                { name: 'regular_grass_8', x: 96, y: 32, width: 32, height: 32 },
+                { name: 'regular_grass_9', x: 0, y: 64, width: 32, height: 32 },
+                { name: 'regular_grass_10', x: 32, y: 64, width: 32, height: 32 },
+                { name: 'regular_grass_11', x: 64, y: 64, width: 32, height: 32 },
+                { name: 'regular_grass_12', x: 96, y: 64, width: 32, height: 32 },
+                { name: 'regular_grass_13', x: 0, y: 96, width: 32, height: 32 },
+                { name: 'regular_grass_14', x: 32, y: 96, width: 32, height: 32 },
+                { name: 'regular_grass_15', x: 64, y: 96, width: 32, height: 32 },
+                { name: 'regular_grass_16', x: 96, y: 96, width: 32, height: 32 },
+                { name: 'flowery_grass_1', x: 128, y: 0, width: 32, height: 32 },
+                { name: 'flowery_grass_2', x: 160, y: 0, width: 32, height: 32 },
+                { name: 'flowery_grass_3', x: 192, y: 0, width: 32, height: 32 },
+                { name: 'flowery_grass_4', x: 224, y: 0, width: 32, height: 32 },
+                { name: 'flowery_grass_5', x: 128, y: 32, width: 32, height: 32 },
+                { name: 'flowery_grass_6', x: 160, y: 32, width: 32, height: 32 },
+                { name: 'flowery_grass_7', x: 192, y: 32, width: 32, height: 32 },
+                { name: 'flowery_grass_8', x: 224, y: 32, width: 32, height: 32 },
+                { name: 'flowery_grass_9', x: 128, y: 64, width: 32, height: 32 },
+                { name: 'flowery_grass_10', x: 160, y: 64, width: 32, height: 32 },
+                { name: 'flowery_grass_11', x: 192, y: 64, width: 32, height: 32 },
+                { name: 'flowery_grass_12', x: 224, y: 64, width: 32, height: 32 },
+                { name: 'flowery_grass_13', x: 128, y: 96, width: 32, height: 32 },
+                { name: 'flowery_grass_14', x: 160, y: 96, width: 32, height: 32 },
+                { name: 'flowery_grass_15', x: 192, y: 96, width: 32, height: 32 },
+                { name: 'flowery_grass_16', x: 224, y: 96, width: 32, height: 32 },
+                { name: 'pathway_center_1', x: 0, y: 128, width: 32, height: 32 },
+                { name: 'pathway_center_2', x: 32, y: 128, width: 32, height: 32 },
+                { name: 'pathway_center_3', x: 0, y: 160, width: 32, height: 32 },
+                { name: 'pathway_center_4', x: 32, y: 160, width: 32, height: 32 },
+                { name: 'pathway_center_5', x: 0, y: 192, width: 32, height: 32 },
+                { name: 'pathway_center_6', x: 32, y: 192, width: 32, height: 32 },
+                { name: 'pathway_center_7', x: 0, y: 224, width: 32, height: 32 },
+                { name: 'pathway_center_8', x: 32, y: 224, width: 32, height: 32 },
+                // Swapped left and right
+                { name: 'pathway_edge_left_1', x: 64, y: 128, width: 32, height: 32 },
+                { name: 'pathway_edge_left_2', x: 64, y: 160, width: 32, height: 32 },
+                { name: 'pathway_edge_left_3', x: 64, y: 192, width: 32, height: 32 },
+                { name: 'pathway_edge_left_4', x: 64, y: 224, width: 32, height: 32 },
+                { name: 'pathway_edge_right_1', x: 96, y: 128, width: 32, height: 32 },
+                { name: 'pathway_edge_right_2', x: 96, y: 160, width: 32, height: 32 },
+                { name: 'pathway_edge_right_3', x: 96, y: 192, width: 32, height: 32 },
+                { name: 'pathway_edge_right_4', x: 96, y: 224, width: 32, height: 32 },
+                { name: 'pathway_edge_bottom_1', x: 128, y: 160, width: 32, height: 32 },
+                { name: 'pathway_edge_bottom_2', x: 160, y: 160, width: 32, height: 32 },
+                { name: 'pathway_edge_bottom_3', x: 192, y: 160, width: 32, height: 32 },
+                { name: 'pathway_edge_bottom_4', x: 224, y: 160, width: 32, height: 32 },
+                { name: 'pathway_edge_top_1', x: 128, y: 128, width: 32, height: 32 },
+                { name: 'pathway_edge_top_2', x: 160, y: 128, width: 32, height: 32 },
+                { name: 'pathway_edge_top_3', x: 192, y: 128, width: 32, height: 32 },
+                { name: 'pathway_edge_top_4', x: 224, y: 128, width: 32, height: 32 },
+                { name: 'pathway_corner_1', x: 128, y: 224, width: 32, height: 32 },
+                { name: 'pathway_corner_2', x: 160, y: 224, width: 32, height: 32 }
+            ];
+
+            // Store references for chunk loading
+            window.grassTilesetTexture = grassTilesetTexture;
+            window.grassSpriteDefinitions = grassSpriteDefinitions;
+
+            // Separate and cache grass types
+            regularGrassSprites = grassSpriteDefinitions.filter(g => g.name.startsWith('regular_grass'));
+            floweryGrassSprites = grassSpriteDefinitions.filter(g => g.name.startsWith('flowery_grass'));
+
+            console.log(`[Grass] Cached ${regularGrassSprites.length} regular grass, ${floweryGrassSprites.length} flowery grass`);
+
+            // Initialize chunk system - load chunks around player's starting position
+            updateChunks(0, 0);
+
+            // Create sprites
+            const elephantSprites = createElephantSprites();
+            const yellowLionSprites = createLionSprites('yellow');
+            const blueLionSprites = createLionSprites('blue');
+
+            // Store lion sprites globally for chunk creation
+            window.yellowLionSprites = yellowLionSprites;
+            window.blueLionSprites = blueLionSprites;
+
+            // Scatter environmental objects (grass tufts, rocks, bushes) - creates decorationContainer
+            await scatterEnvironmentObjects(plantTexture, propsWithShadowTexture);
+
+            // Create player and add to decoration container for depth sorting
+            player = createPlayer(elephantSprites);
+            player.sprite.x = 0; // Start at origin horizontally
+            player.sprite.y = -200; // Start just above the origin
+            player.sprite.zIndex = 1500; // Player starts in middle layer (bushes/trees will depth sort around this)
+
+            // Add shadow to player BEFORE adding player
+            addShadowToSprite(player.sprite, decorationContainer);
+
+            decorationContainer.addChild(player.sprite);
+
+            // Extract player pixel mask for stealth calculation
+            playerPixelMask = extractPlayerPixelMask(player.sprite.texture);
+            console.log(`[Stealth] Player has ${playerPixelMask.totalSolidPixels} solid pixels`);
+
+            // Create purple lion sprites (boss lion)
+            const purpleLionSprites = createElephantSprites();
+            Object.keys(purpleLionSprites).forEach(dir => {
+                purpleLionSprites[dir].tint = 0x9900ff; // Purple tint
+            });
+
+            // Lions are now spawned per-chunk (see createDecorationChunkAsync)
+            // Purple lion will spawn later at a random altar location once altars are loaded
+            // Store sprites for later use
+            window.purpleLionSprites = purpleLionSprites;
+
+            // Create camera
+            camera = {
+                target: player,
+                smoothness: 0.1
+            };
+
+            // UI
+            createUI();
+
+            // Create purple lion darkness overlay (initially hidden)
+            purpleLionDarknessOverlay = new PIXI.Graphics();
+            purpleLionDarknessOverlay.rect(0, 0, app.screen.width, app.screen.height);
+            purpleLionDarknessOverlay.fill({ color: 0x000000, alpha: 0 });
+            purpleLionDarknessOverlay.zIndex = 9998; // Below UI but above everything else
+            app.stage.addChild(purpleLionDarknessOverlay);
+
+            // Create spotlight (initially hidden)
+            purpleLionSpotlight = new PIXI.Graphics();
+            purpleLionSpotlight.zIndex = 9999; // Above darkness overlay
+            app.stage.addChild(purpleLionSpotlight);
+
+            // Start game loop
+            app.ticker.add((delta) => gameLoop(delta.deltaTime));
+
+            console.log('[Pixi.js] Game initialized');
+        }
+
+        // Simple seeded random number generator
+        function seededRandom(seed) {
+            let state = seed;
+            return function() {
+                state = (state * 1664525 + 1013904223) % 4294967296;
+                return state / 4294967296;
+            };
+        }
+
+        // Simple 2D Perlin-like noise using seeded random
+        function noise2D(x, y, seed) {
+            const random = seededRandom(seed + Math.floor(x) * 374761393 + Math.floor(y) * 668265263);
+            const fx = x - Math.floor(x);
+            const fy = y - Math.floor(y);
+
+            // Smooth interpolation
+            const u = fx * fx * (3 - 2 * fx);
+            const v = fy * fy * (3 - 2 * fy);
+
+            return random() * (1 - u) * (1 - v) +
+                   random() * u * (1 - v) +
+                   random() * (1 - u) * v +
+                   random() * u * v;
+        }
+
+        async function createGrassChunkAsync(chunkX, chunkY, regularGrass, floweryGrass) {
+            const grassTilesetTexture = window.grassTilesetTexture;
+            const chunkContainer = new PIXI.Container();
+            chunkContainer.zIndex = -1; // Grass at bottom, below lines and objects
+
+            const tileSize = 32;
+            const scaleFactor = 3;
+            const seed = 12345;
+
+            let tilesCreated = 0;
+            const totalTiles = CHUNK_SIZE * CHUNK_SIZE;
+
+            // Create tiles for this chunk
+            for (let localRow = 0; localRow < CHUNK_SIZE; localRow++) {
+                for (let localCol = 0; localCol < CHUNK_SIZE; localCol++) {
+                    // Global tile coordinates
+                    const globalCol = chunkX * CHUNK_SIZE + localCol;
+                    const globalRow = chunkY * CHUNK_SIZE + localRow;
+
+                    // Use noise to determine grass type (creates patches)
+                    const noiseValue = noise2D(globalCol * 0.2, globalRow * 0.2, seed);
+
+                    // Select grass array based on noise threshold
+                    const grassArray = noiseValue > 0.5 ? floweryGrass : regularGrass;
+
+                    if (!grassArray || grassArray.length === 0) continue;
+
+                    // Randomly select from the chosen grass type
+                    // Use a simple hash-based random for better distribution
+                    let hash = globalCol * 374761393 + globalRow * 668265263 + seed;
+                    hash = ((hash >> 16) ^ hash) * 0x45d9f3b;
+                    hash = ((hash >> 16) ^ hash) * 0x45d9f3b;
+                    hash = (hash >> 16) ^ hash;
+                    const index = Math.abs(hash) % grassArray.length;
+                    const grassDef = grassArray[index];
+
+                    if (!grassDef) continue;
+
+                    // Create texture from the selected sprite
+                    const grassTexture = new PIXI.Texture({
+                        source: grassTilesetTexture.source,
+                        frame: new PIXI.Rectangle(grassDef.x, grassDef.y, grassDef.width, grassDef.height)
+                    });
+
+                    // Create sprite with 3x scale
+                    const grassSprite = new PIXI.Sprite(grassTexture);
+                    grassSprite.scale.set(scaleFactor, scaleFactor);
+
+                    // Set anchor to center for rotation
+                    grassSprite.anchor.set(0.5, 0.5);
+
+                    // Position (offset by half tile size due to center anchor)
+                    grassSprite.x = globalCol * tileSize * scaleFactor + (tileSize * scaleFactor / 2);
+                    grassSprite.y = globalRow * tileSize * scaleFactor + (tileSize * scaleFactor / 2);
+
+                    // Random rotation at 90 degree intervals (0, π/2, π, 3π/2)
+                    let rotHash = globalCol * 12345 + globalRow * 67890 + seed;
+                    rotHash = ((rotHash >> 16) ^ rotHash) * 0x45d9f3b;
+                    rotHash = ((rotHash >> 16) ^ rotHash) * 0x45d9f3b;
+                    rotHash = (rotHash >> 16) ^ rotHash;
+                    const rotationIndex = Math.abs(rotHash) % 4;
+                    grassSprite.rotation = rotationIndex * (Math.PI / 2);
+
+                    chunkContainer.addChild(grassSprite);
+
+                    tilesCreated++;
+
+                    // Yield to the main thread every TILES_PER_FRAME tiles
+                    if (tilesCreated % TILES_PER_FRAME === 0) {
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    }
+                }
+            }
+
+            return chunkContainer;
+        }
+
+        async function createDecorationChunkAsync(chunkX, chunkY, plantTexture, propsTexture, ingredientTextures, plantSprites, propSprites, shrubSprites, treeSprites, altarSprite, yellowLionSprites, blueLionSprites) {
+            const chunkContainer = new PIXI.Container();
+            // Don't enable sortableChildren on chunks - let world container handle all sorting
+            chunkContainer.zIndex = 1; // Above line container
+
+            const tileSize = 32;
+            const scaleFactor = 3;
+            const gridSize = tileSize * scaleFactor; // 96 pixels
+            const seed = 12345;
+
+            // Calculate world space bounds for this chunk
+            const chunkWorldX = chunkX * CHUNK_SIZE * gridSize;
+            const chunkWorldY = chunkY * CHUNK_SIZE * gridSize;
+
+            // Track occupied cells within this chunk to prevent overlap
+            const occupiedCells = new Set();
+            const chunkIngredients = []; // Track ingredients in this chunk
+            const chunkAltarPositions = []; // Track altar positions in this chunk
+
+            let objectsCreated = 0;
+
+            // FIRST: Check if we should place a lion den in this chunk
+            // Use deterministic random based on chunk coordinates to decide
+            let denCheckHash = chunkX * 999983 + chunkY * 777777 + seed;
+            denCheckHash = ((denCheckHash >> 16) ^ denCheckHash) * 0x45d9f3b;
+            denCheckHash = ((denCheckHash >> 16) ^ denCheckHash) * 0x45d9f3b;
+            denCheckHash = (denCheckHash >> 16) ^ denCheckHash;
+
+            // 25% chance for a den to appear in a chunk (1 in 4 chunks)
+            if (Math.abs(denCheckHash) % 100 < 25) {
+                const denWidth = 10; // 10 tiles wide
+                const denHeight = 10; // 10 tiles tall
+
+                // Calculate den position within chunk (center it)
+                const denOffsetX = (CHUNK_SIZE - denWidth) / 2;
+                const denOffsetY = (CHUNK_SIZE - denHeight) / 2;
+
+                // Mark all cells occupied by this den
+                for (let dy = 0; dy < denHeight; dy++) {
+                    for (let dx = 0; dx < denWidth; dx++) {
+                        const cellX = Math.floor(denOffsetX) + dx;
+                        const cellY = Math.floor(denOffsetY) + dy;
+                        occupiedCells.add(`${cellX},${cellY}`);
+                    }
+                }
+
+                // Place altar in center of den
+                const altarTexture = new PIXI.Texture({
+                    source: propsTexture.source,
+                    frame: new PIXI.Rectangle(altarSprite.x, altarSprite.y, altarSprite.width, altarSprite.height)
+                });
+
+                const altar = new PIXI.Sprite(altarTexture);
+                altar.anchor.set(0.5, 0.8);
+                altar.scale.set(scaleFactor);
+
+                const denCenterX = chunkWorldX + (denOffsetX + denWidth / 2) * gridSize;
+                const denCenterY = chunkWorldY + (denOffsetY + denHeight / 2) * gridSize;
+                altar.x = denCenterX;
+                altar.y = denCenterY;
+                altar.zIndex = -1000; // Always behind player
+
+                altar.userData = {
+                    type: 'altar',
+                    isDepthSorted: true,
+                    hasCollision: false,
+                    worldX: denCenterX,
+                    worldY: denCenterY
+                };
+
+                // Add shadow to altar
+                addShadowToSprite(altar, chunkContainer);
+                chunkContainer.addChild(altar);
+
+                // Track altar position in chunk and globally
+                const altarPos = { x: denCenterX, y: denCenterY };
+                chunkAltarPositions.push(altarPos);
+                allAltarPositions.push(altarPos);
+
+                // Add ingredient on altar
+                if (ingredientTextures && ingredientTextures.length > 0) {
+                    let ingredientHash = chunkX * 777777 + chunkY * 888888 + seed;
+                    ingredientHash = ((ingredientHash >> 16) ^ ingredientHash) * 0x45d9f3b;
+                    ingredientHash = ((ingredientHash >> 16) ^ ingredientHash) * 0x45d9f3b;
+                    ingredientHash = (ingredientHash >> 16) ^ ingredientHash;
+
+                    const ingredientIndex = Math.abs(ingredientHash) % ingredientTextures.length;
+                    const ingredientTexture = ingredientTextures[ingredientIndex];
+
+                    const ingredient = new PIXI.Sprite(ingredientTexture);
+                    ingredient.anchor.set(0.5, 0.5);
+
+                    const targetSize = 16 * scaleFactor;
+                    const ingredientScale = Math.min(
+                        targetSize / ingredient.width,
+                        targetSize / ingredient.height
+                    );
+                    ingredient.scale.set(ingredientScale);
+
+                    ingredient.x = denCenterX;
+                    ingredient.y = denCenterY - (altarSprite.height * scaleFactor * 0.3);
+                    ingredient.zIndex = 2501;
+
+                    ingredient.userData = {
+                        type: 'ingredient',
+                        isDepthSorted: false,
+                        bobStartY: ingredient.y,
+                        bobPhase: Math.random() * Math.PI * 2,
+                        canPickup: true,
+                        ingredientIndex: ingredientIndex,
+                        sourceAltar: { x: denCenterX, y: denCenterY }
+                    };
+
+                    chunkContainer.addChild(ingredient);
+                    chunkIngredients.push(ingredient);
+                }
+
+                objectsCreated++;
+            }
+
+            // SECOND: Place regular decoration objects (trees, shrubs, rocks)
+            for (let localY = 0; localY < CHUNK_SIZE; localY++) {
+                for (let localX = 0; localX < CHUNK_SIZE; localX++) {
+                    const cellKey = `${localX},${localY}`;
+                    if (occupiedCells.has(cellKey)) continue;
+
+                    // Global tile coordinates (for consistent noise)
+                    const globalTileX = chunkX * CHUNK_SIZE + localX;
+                    const globalTileY = chunkY * CHUNK_SIZE + localY;
+
+                    // World position
+                    const worldX = chunkWorldX + localX * gridSize;
+                    const worldY = chunkWorldY + localY * gridSize;
+
+                    // Skip objects within origin altar circle radius (600 pixels for safety)
+                    const distanceFromOrigin = Math.sqrt(worldX * worldX + worldY * worldY);
+                    if (distanceFromOrigin < 600) {
+                        continue;
+                    }
+
+                    // Use same noise as grass to determine if this is a flowery area
+                    const noiseValue = noise2D(globalTileX * 0.2, globalTileY * 0.2, seed);
+                    const isFloweryArea = noiseValue > 0.5;
+
+                    // Skip most flowery areas (open fields)
+                    if (isFloweryArea) {
+                        const hash = globalTileX * 374761 + globalTileY * 668265 + seed;
+                        if (Math.abs(hash) % 100 > 10) continue;
+                    }
+
+                    // Non-flowery areas: place objects more frequently
+                    let placementHash = globalTileX * 374761393 + globalTileY * 668265263 + seed;
+                    placementHash = ((placementHash >> 16) ^ placementHash) * 0x45d9f3b;
+                    placementHash = ((placementHash >> 16) ^ placementHash) * 0x45d9f3b;
+                    placementHash = (placementHash >> 16) ^ placementHash;
+                    const placementRoll = Math.abs(placementHash) % 100;
+
+                    let spriteData = null;
+                    let spriteType = null;
+
+                    // 5% chance for trees, 15% for shrubs, 15% for rocks
+                    if (placementRoll < 5 && treeSprites.length > 0) {
+                        let treeHash = globalTileX * 987654321 + globalTileY * 123456789 + seed;
+                        treeHash = ((treeHash >> 16) ^ treeHash) * 0x45d9f3b;
+                        treeHash = ((treeHash >> 16) ^ treeHash) * 0x45d9f3b;
+                        treeHash = (treeHash >> 16) ^ treeHash;
+                        spriteData = treeSprites[Math.abs(treeHash) % treeSprites.length];
+                        spriteType = 'tree';
+                    } else if (placementRoll < 20 && shrubSprites.length > 0) {
+                        let shrubHash = globalTileX * 234567891 + globalTileY * 345678912 + seed;
+                        shrubHash = ((shrubHash >> 16) ^ shrubHash) * 0x45d9f3b;
+                        shrubHash = ((shrubHash >> 16) ^ shrubHash) * 0x45d9f3b;
+                        shrubHash = (shrubHash >> 16) ^ shrubHash;
+                        spriteData = shrubSprites[Math.abs(shrubHash) % shrubSprites.length];
+                        spriteType = 'shrub';
+                    } else if (placementRoll < 35 && propSprites.length > 0) {
+                        let rockHash = globalTileX * 456789123 + globalTileY * 567891234 + seed;
+                        rockHash = ((rockHash >> 16) ^ rockHash) * 0x45d9f3b;
+                        rockHash = ((rockHash >> 16) ^ rockHash) * 0x45d9f3b;
+                        rockHash = (rockHash >> 16) ^ rockHash;
+                        spriteData = propSprites[Math.abs(rockHash) % propSprites.length];
+                        spriteType = 'rock';
+                    }
+
+                    if (!spriteData) continue;
+
+                    // Check for collision with rocks (can't be near other objects)
+                    if (spriteType === 'rock') {
+                        let blocked = false;
+                        for (let dy = -1; dy <= 1; dy++) {
+                            for (let dx = -1; dx <= 1; dx++) {
+                                const checkKey = `${localX+dx},${localY+dy}`;
+                                if (occupiedCells.has(checkKey)) {
+                                    blocked = true;
+                                    break;
+                                }
+                            }
+                            if (blocked) break;
+                        }
+                        if (blocked) continue;
+                    }
+
+                    // Mark cell as occupied
+                    occupiedCells.add(cellKey);
+                    if (spriteType === 'tree') {
+                        // Trees occupy a larger area
+                        occupiedCells.add(`${localX+1},${localY}`);
+                        occupiedCells.add(`${localX-1},${localY}`);
+                        occupiedCells.add(`${localX},${localY+1}`);
+                        occupiedCells.add(`${localX},${localY-1}`);
+                    }
+
+                    // Determine which texture to use
+                    const isPlant = plantSprites.includes(spriteData);
+                    const sourceTexture = isPlant ? plantTexture : propsTexture;
+
+                    const tex = new PIXI.Texture({
+                        source: sourceTexture.source,
+                        frame: new PIXI.Rectangle(spriteData.x, spriteData.y, spriteData.width, spriteData.height)
+                    });
+
+                    const sprite = new PIXI.Sprite(tex);
+                    sprite.anchor.set(0.5, 0.8);
+                    sprite.x = worldX;
+                    sprite.y = worldY;
+                    sprite.scale.set(scaleFactor);
+
+                    sprite.userData = {
+                        type: spriteType,
+                        isDepthSorted: spriteType === 'tree' || spriteType === 'shrub',
+                        hasCollision: spriteType === 'rock',
+                        spriteData: spriteType === 'rock' ? spriteData : null,
+                        sourceTexture: spriteType === 'rock' ? sourceTexture : null
+                    };
+
+                    // Set base z-index by object type
+                    if (spriteType === 'rock') {
+                        sprite.zIndex = 500;
+                        extractCollisionMask(sprite, sourceTexture, spriteData, scaleFactor);
+                    } else if (spriteType === 'shrub') {
+                        sprite.zIndex = 1500;
+                    } else if (spriteType === 'tree') {
+                        sprite.zIndex = 2500;
+                    }
+
+                    // Add shadow
+                    addShadowToSprite(sprite, chunkContainer);
+                    chunkContainer.addChild(sprite);
+
+                    objectsCreated++;
+
+                    // Yield to main thread periodically
+                    if (objectsCreated % 10 === 0) {
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    }
+                }
+            }
+
+            // SPAWN LIONS: Each non-origin chunk spawns a pack of 1-3 lions
+            const chunkLions = []; // Track lions in this chunk
+
+            console.log(`[LION DEBUG] Chunk (${chunkX}, ${chunkY}) - checking if should spawn lions`);
+
+            // Skip origin chunk (0,0) - only skip when BOTH are zero
+            if (!(chunkX === 0 && chunkY === 0)) {
+                console.log(`[LION DEBUG] Chunk (${chunkX}, ${chunkY}) - NOT origin, will spawn lions`);
+                // Determine number of lions (1-3)
+                let lionCountHash = chunkX * 123123 + chunkY * 456456 + seed;
+                lionCountHash = ((lionCountHash >> 16) ^ lionCountHash) * 0x45d9f3b;
+                lionCountHash = ((lionCountHash >> 16) ^ lionCountHash) * 0x45d9f3b;
+                lionCountHash = (lionCountHash >> 16) ^ lionCountHash;
+
+                const lionCount = 1 + (Math.abs(lionCountHash) % 3); // 1, 2, or 3 lions
+                console.log(`[LION DEBUG] Chunk (${chunkX}, ${chunkY}) - will spawn ${lionCount} lions`);
+
+                for (let i = 0; i < lionCount; i++) {
+                    // Determine lion type (weighted: 60% yellow, 40% blue)
+                    let lionTypeHash = chunkX * 789789 + chunkY * 321321 + seed + i * 111111;
+                    lionTypeHash = ((lionTypeHash >> 16) ^ lionTypeHash) * 0x45d9f3b;
+                    lionTypeHash = ((lionTypeHash >> 16) ^ lionTypeHash) * 0x45d9f3b;
+                    lionTypeHash = (lionTypeHash >> 16) ^ lionTypeHash;
+
+                    const lionTypeRoll = Math.abs(lionTypeHash) % 100;
+                    const lionType = lionTypeRoll < 60 ? 'yellow' : 'blue';
+                    const lionSprites = lionType === 'yellow' ? yellowLionSprites : blueLionSprites;
+
+                    // Pick random position in chunk (avoiding occupied cells)
+                    let attempts = 0;
+                    let lionX, lionY;
+                    let positionFound = false;
+
+                    while (attempts < 20 && !positionFound) {
+                        let posHash = chunkX * 654321 + chunkY * 987654 + seed + i * 222222 + attempts * 333333;
+                        posHash = ((posHash >> 16) ^ posHash) * 0x45d9f3b;
+                        posHash = ((posHash >> 16) ^ posHash) * 0x45d9f3b;
+                        posHash = (posHash >> 16) ^ posHash;
+
+                        const cellX = Math.abs(posHash) % CHUNK_SIZE;
+                        const cellY = Math.abs(posHash >> 8) % CHUNK_SIZE;
+
+                        if (!occupiedCells.has(`${cellX},${cellY}`)) {
+                            lionX = chunkWorldX + (cellX + 0.5) * gridSize;
+                            lionY = chunkWorldY + (cellY + 0.5) * gridSize;
+                            positionFound = true;
+                            occupiedCells.add(`${cellX},${cellY}`);
+                        }
+                        attempts++;
+                    }
+
+                    if (positionFound && lionSprites) {
+                        // Create lion and store reference
+                        const lionData = {
+                            type: lionType,
+                            sprites: lionSprites,
+                            x: lionX,
+                            y: lionY
+                        };
+                        chunkLions.push(lionData);
+                        console.log(`[LION DEBUG] Chunk (${chunkX}, ${chunkY}) - created ${lionType} lion at (${lionX}, ${lionY})`);
+                    }
+                }
+            } else {
+                console.log(`[LION DEBUG] Chunk (${chunkX}, ${chunkY}) - IS ORIGIN, skipping lion spawn`);
+            }
+
+            // Store chunk ingredients, altar positions, and lions in container userData
+            chunkContainer.userData = {
+                ingredients: chunkIngredients,
+                altarPositions: chunkAltarPositions,
+                lions: chunkLions
+            };
+
+            return chunkContainer;
+        }
+
+        function updateChunks(playerX, playerY) {
+            const tileSize = 32;
+            const scaleFactor = 3;
+            const worldTileSize = tileSize * scaleFactor;
+
+            // Calculate which chunk the player is in
+            const playerChunkX = Math.floor(playerX / (CHUNK_SIZE * worldTileSize));
+            const playerChunkY = Math.floor(playerY / (CHUNK_SIZE * worldTileSize));
+
+            // Load chunks around player asynchronously
+            for (let dy = -CHUNK_LOAD_DISTANCE; dy <= CHUNK_LOAD_DISTANCE; dy++) {
+                for (let dx = -CHUNK_LOAD_DISTANCE; dx <= CHUNK_LOAD_DISTANCE; dx++) {
+                    const chunkX = playerChunkX + dx;
+                    const chunkY = playerChunkY + dy;
+                    const chunkKey = `${chunkX},${chunkY}`;
+
+                    // Create grass chunk if it doesn't exist and isn't already being loaded
+                    if (!loadedChunks.has(chunkKey) && !loadingChunks.has(chunkKey)) {
+                        loadingChunks.add(chunkKey);
+
+                        createGrassChunkAsync(chunkX, chunkY, regularGrassSprites, floweryGrassSprites)
+                            .then(chunk => {
+                                if (chunk && world) {
+                                    world.addChildAt(chunk, 0); // Add at bottom layer
+                                    loadedChunks.set(chunkKey, chunk);
+                                }
+                                loadingChunks.delete(chunkKey);
+                            })
+                            .catch(err => {
+                                console.error('[Grass] Error creating chunk:', chunkKey, err);
+                                loadingChunks.delete(chunkKey);
+                            });
+                    }
+
+                    // Create decoration chunk if it doesn't exist and isn't already being loaded
+                    if (!loadedDecorationChunks.has(chunkKey) && !loadingDecorationChunks.has(chunkKey)) {
+                        // Check if decoration data is available
+                        if (window.decorationData) {
+                            loadingDecorationChunks.add(chunkKey);
+
+                            const data = window.decorationData;
+                            createDecorationChunkAsync(
+                                chunkX, chunkY,
+                                data.plantTexture,
+                                data.propsTexture,
+                                data.ingredientTextures,
+                                data.plantSprites,
+                                data.propSprites,
+                                data.shrubSprites,
+                                data.treeSprites,
+                                data.altarSprite,
+                                data.yellowLionSprites,
+                                data.blueLionSprites
+                            )
+                                .then(chunk => {
+                                    if (chunk && world) {
+                                        world.addChild(chunk); // Add to world for z-index sorting
+                                        loadedDecorationChunks.set(chunkKey, chunk);
+
+                                        // Add ingredients from this chunk to global allIngredients array
+                                        if (chunk.userData && chunk.userData.ingredients) {
+                                            chunk.userData.ingredients.forEach(ingredient => {
+                                                if (!allIngredients.includes(ingredient)) {
+                                                    allIngredients.push(ingredient);
+                                                }
+                                            });
+                                        }
+
+                                        // Spawn lions from this chunk
+                                        if (chunk.userData && chunk.userData.lions && chunk.userData.lions.length > 0) {
+                                            chunk.userData.lionInstances = []; // Track actual lion instances
+
+                                            console.log(`[LION SPAWN] Chunk ${chunkKey} has ${chunk.userData.lions.length} lions to spawn`);
+
+                                            chunk.userData.lions.forEach(lionData => {
+                                                const lion = createLion(lionData.sprites, lionData.x, lionData.y, lionData.type);
+                                                lion.container.zIndex = 1500;
+                                                lions.push(lion);
+                                                decorationContainer.addChild(lion.container);
+                                                chunk.userData.lionInstances.push(lion);
+                                                console.log(`[LION SPAWN] Spawned ${lionData.type} lion at (${lionData.x}, ${lionData.y}) in chunk ${chunkKey}`);
+                                            });
+
+                                            console.log(`[LION SPAWN] Total lions in game: ${lions.length}`);
+                                        }
+                                    }
+                                    loadingDecorationChunks.delete(chunkKey);
+                                })
+                                .catch(err => {
+                                    console.error('[Decorations] Error creating chunk:', chunkKey, err);
+                                    loadingDecorationChunks.delete(chunkKey);
+                                });
+                        }
+                    }
+                }
+            }
+
+            // Unload grass chunks that are too far away
+            const chunksToUnload = [];
+            for (const [chunkKey, chunk] of loadedChunks) {
+                const [cx, cy] = chunkKey.split(',').map(Number);
+                const distance = Math.max(Math.abs(cx - playerChunkX), Math.abs(cy - playerChunkY));
+
+                if (distance > CHUNK_LOAD_DISTANCE + 1) {
+                    chunksToUnload.push(chunkKey);
+                    world.removeChild(chunk);
+                    chunk.destroy({ children: true });
+                }
+            }
+
+            chunksToUnload.forEach(key => loadedChunks.delete(key));
+
+            // Unload decoration chunks that are too far away
+            const decorationChunksToUnload = [];
+            for (const [chunkKey, chunk] of loadedDecorationChunks) {
+                const [cx, cy] = chunkKey.split(',').map(Number);
+                const distance = Math.max(Math.abs(cx - playerChunkX), Math.abs(cy - playerChunkY));
+
+                if (distance > CHUNK_LOAD_DISTANCE + 1) {
+                    decorationChunksToUnload.push(chunkKey);
+
+                    // Remove ingredients from this chunk from global allIngredients array
+                    if (chunk.userData && chunk.userData.ingredients) {
+                        chunk.userData.ingredients.forEach(ingredient => {
+                            const index = allIngredients.indexOf(ingredient);
+                            if (index !== -1) {
+                                allIngredients.splice(index, 1);
+                            }
+                        });
+                    }
+
+                    // Remove altar positions from this chunk from global allAltarPositions array
+                    if (chunk.userData && chunk.userData.altarPositions) {
+                        chunk.userData.altarPositions.forEach(altarPos => {
+                            const index = allAltarPositions.findIndex(pos => pos.x === altarPos.x && pos.y === altarPos.y);
+                            if (index !== -1) {
+                                allAltarPositions.splice(index, 1);
+                            }
+                        });
+                    }
+
+                    // Remove lions from this chunk from global lions array
+                    if (chunk.userData && chunk.userData.lionInstances) {
+                        chunk.userData.lionInstances.forEach(lion => {
+                            const index = lions.indexOf(lion);
+                            if (index !== -1) {
+                                lions.splice(index, 1);
+                            }
+                            // Remove from decorationContainer and destroy
+                            if (decorationContainer && lion.container) {
+                                decorationContainer.removeChild(lion.container);
+                                lion.container.destroy({ children: true });
+                            }
+                        });
+                        console.log(`[Lions] Removed ${chunk.userData.lionInstances.length} lions from chunk ${chunkKey}`);
+                    }
+
+                    world.removeChild(chunk);
+                    chunk.destroy({ children: true });
+                }
+            }
+
+            decorationChunksToUnload.forEach(key => loadedDecorationChunks.delete(key));
+        }
+
+        function extractCollisionMask(sprite, sourceTexture, spriteData, scale) {
+            // Create a temporary canvas to extract pixel data
+            const canvas = document.createElement('canvas');
+            canvas.width = spriteData.width;
+            canvas.height = spriteData.height;
+            const ctx = canvas.getContext('2d');
+
+            // Draw the sprite region to canvas
+            const img = sourceTexture.source.resource;
+            ctx.drawImage(
+                img,
+                spriteData.x, spriteData.y, spriteData.width, spriteData.height,
+                0, 0, spriteData.width, spriteData.height
+            );
+
+            // Get pixel data
+            const imageData = ctx.getImageData(0, 0, spriteData.width, spriteData.height);
+            const data = imageData.data;
+
+            // Create collision mask (store only alpha > 128 positions)
+            const collisionMask = new Set();
+            for (let y = 0; y < spriteData.height; y++) {
+                for (let x = 0; x < spriteData.width; x++) {
+                    const idx = (y * spriteData.width + x) * 4;
+                    const alpha = data[idx + 3];
+
+                    if (alpha > 128) {
+                        collisionMask.add(`${x},${y}`);
+                    }
+                }
+            }
+
+            sprite.userData.collisionMask = collisionMask;
+            sprite.userData.maskWidth = spriteData.width;
+            sprite.userData.maskHeight = spriteData.height;
+            sprite.userData.scale = scale;
+        }
+
+        function extractPlayerPixelMask(texture) {
+            // Extract solid pixels from player texture for stealth calculation
+            // For Pixi v8 generated textures, we need to use the renderer to extract pixels
+            const canvas = document.createElement('canvas');
+            canvas.width = texture.width;
+            canvas.height = texture.height;
+            const ctx = canvas.getContext('2d');
+
+            // Render the Pixi texture to a temporary sprite, then extract from renderer
+            const sprite = new PIXI.Sprite(texture);
+            const renderTexture = app.renderer.generateTexture(sprite);
+
+            // Extract pixels from the render texture
+            const pixels = app.renderer.extract.pixels(renderTexture);
+
+            // Create mask of solid pixels
+            const mask = new Set();
+            let totalSolidPixels = 0;
+
+            for (let y = 0; y < texture.height; y++) {
+                for (let x = 0; x < texture.width; x++) {
+                    const idx = (y * texture.width + x) * 4;
+                    const alpha = pixels.pixels[idx + 3];
+
+                    if (alpha > 128) {
+                        mask.add(`${x},${y}`);
+                        totalSolidPixels++;
+                    }
+                }
+            }
+
+            // Clean up
+            renderTexture.destroy();
+
+            return { mask, totalSolidPixels, width: texture.width, height: texture.height };
+        }
+
+        function calculateStealthPercentage() {
+            if (!player || !playerPixelMask || !decorationContainer) return 0;
+
+            const playerX = player.sprite.x;
+            const playerY = player.sprite.y;
+            const playerScale = player.sprite.scale.x;
+
+            // Get objects that are in front of the player (higher z-index)
+            const objectsInFront = decorationContainer.children.filter(sprite => {
+                return sprite !== player.sprite &&
+                       sprite.zIndex > player.sprite.zIndex &&
+                       sprite.userData &&
+                       (sprite.userData.type === 'tree' || sprite.userData.type === 'shrub');
+            });
+
+            // Calculate visibility component (80% of total stealth)
+            let visibilityStealthPercent = 0;
+
+            if (objectsInFront.length > 0) {
+                let occludedPixels = 0;
+                const maskWidth = playerPixelMask.width;
+                const maskHeight = playerPixelMask.height;
+
+                // Check each pixel of the player
+                for (const pixelKey of playerPixelMask.mask) {
+                    const [localX, localY] = pixelKey.split(',').map(Number);
+
+                    // Convert to world coordinates
+                    const worldX = playerX + (localX - maskWidth * 0.5) * playerScale;
+                    const worldY = playerY + (localY - maskHeight * 0.5) * playerScale;
+
+                    // Check if this pixel is occluded by any object in front
+                    let isOccluded = false;
+                    for (const obj of objectsInFront) {
+                        if (!obj.texture) continue;
+
+                        const objScale = obj.scale.x;
+                        const objWidth = obj.texture.width;
+                        const objHeight = obj.texture.height;
+
+                        const objLeft = obj.x - (objWidth * objScale) * 0.5;
+                        const objTop = obj.y - (objHeight * objScale) * 0.8;
+                        const objRight = objLeft + objWidth * objScale;
+                        const objBottom = objTop + objHeight * objScale;
+
+                        if (worldX >= objLeft && worldX <= objRight &&
+                            worldY >= objTop && worldY <= objBottom) {
+                            isOccluded = true;
+                            break;
+                        }
+                    }
+
+                    if (isOccluded) occludedPixels++;
+                }
+
+                // Calculate how hidden we are (0-100%)
+                const hiddenPercent = (occludedPixels / playerPixelMask.totalSolidPixels) * 100;
+                visibilityStealthPercent = hiddenPercent;
+            }
+
+            // Calculate noise component (20% of total stealth)
+            // Running = 0% noise stealth, Walking = 50% noise stealth, Standing = 100% noise stealth
+            let noiseStealthPercent = 100; // Standing still is quietest
+
+            const isMoving = Math.abs(player.velocity.x) > 0 || Math.abs(player.velocity.y) > 0;
+            if (isMoving) {
+                if (player.isRunning) {
+                    noiseStealthPercent = 0; // Running is loudest
+                } else {
+                    noiseStealthPercent = 50; // Walking is moderate noise
+                }
+            }
+
+            // Combine components: 80% visibility, 20% noise
+            const totalStealth = (visibilityStealthPercent * 0.8) + (noiseStealthPercent * 0.2);
+
+            return Math.round(Math.max(0, Math.min(100, totalStealth)));
+        }
+
+        // Helper function to add a shadow to a sprite
+        function addShadowToSprite(sprite, container, zIndexOffset = -1) {
+            const shadow = new PIXI.Sprite(sprite.texture);
+            shadow.anchor.set(sprite.anchor.x, sprite.anchor.y);
+            shadow.scale.set(sprite.scale.x, sprite.scale.y);
+            shadow.x = sprite.x + 4; // Shadow offset X (upper right)
+            shadow.y = sprite.y - 4; // Shadow offset Y (upper right, negative for up)
+            shadow.tint = 0x000000; // Black
+            shadow.alpha = 0.45; // 45% opacity (increased from 30%)
+            shadow.zIndex = sprite.zIndex - 1; // Always behind the sprite
+
+            // Link shadow to sprite for updates
+            sprite.userData = sprite.userData || {};
+            sprite.userData.shadow = shadow;
+
+            // Add shadow BEFORE adding the main sprite to ensure proper z-ordering
+            container.addChild(shadow);
+            return shadow;
+        }
+
+        async function scatterEnvironmentObjects(plantTexture, propsTexture) {
+            // Create line container for altar connections (renders above grass, below objects)
+            lineContainer = new PIXI.Container();
+            lineContainer.zIndex = 0; // Above grass chunks but below decorations
+            world.addChild(lineContainer);
+
+            decorationContainer = new PIXI.Container();
+            decorationContainer.sortableChildren = true; // Enable z-index sorting
+            decorationContainer.zIndex = 1; // Above line container
+            world.addChild(decorationContainer);
+
+            console.log(`[Sprites] Plant texture: ${plantTexture.width}x${plantTexture.height}`);
+            console.log(`[Sprites] Props texture: ${propsTexture.width}x${propsTexture.height}`);
+
+            // Sprite definitions for TX Plant.png (accurately measured from sprite editor)
+            const plantSprites = [
+                // Trees (large)
+                { x: 25, y: 11, width: 113, height: 142, name: 'tree_1' },
+                { x: 160, y: 15, width: 97, height: 139, name: 'tree_2' },
+                { x: 295, y: 31, width: 82, height: 123, name: 'tree_3' },
+
+                // Shrubs (medium)
+                { x: 36, y: 195, width: 26, height: 25, name: 'shrub_1' },
+                { x: 97, y: 194, width: 29, height: 28, name: 'shrub_2' },
+                { x: 282, y: 184, width: 41, height: 49, name: 'shrub_3' },
+                { x: 216, y: 184, width: 48, height: 45, name: 'shrub_4' },
+                { x: 154, y: 188, width: 42, height: 36, name: 'shrub_5' },
+                { x: 345, y: 188, width: 43, height: 39, name: 'shrub_6' }
+            ];
+
+            // Rock sprite definitions from TX Props with Shadow.png
+            const propSprites = [
+                { x: 0, y: 480, width: 32, height: 32, name: 'rock_sprite_1' },
+                { x: 32, y: 480, width: 32, height: 32, name: 'rock_sprite_2' },
+                { x: 64, y: 480, width: 32, height: 32, name: 'rock_sprite_3' },
+                { x: 96, y: 480, width: 32, height: 32, name: 'rock_sprite_4' },
+                { x: 128, y: 480, width: 32, height: 32, name: 'rock_sprite_5' },
+                { x: 160, y: 480, width: 32, height: 32, name: 'rock_sprite_6' },
+                { x: 0, y: 416, width: 64, height: 64, name: 'rock_sprite_large_1' }
+            ];
+
+            // Altar sprite definition from TX Props.png
+            const altarSprite = { x: 352, y: 256, width: 96, height: 96, name: 'altar_sprite_1' };
+
+            // Load ingredient textures for altar offerings
+            const ingredientPaths = [
+                '99_fruits_and_nuts/fruits_png/banana.png',
+                '99_fruits_and_nuts/fruits_png/apple_red.png',
+                '99_fruits_and_nuts/fruits_png/coconut.png',
+                '99_fruits_and_nuts/fruits_png/pineapple.png',
+                '99_fruits_and_nuts/fruits_png/mango.png',
+                '99_ingredients/ingredients_png/eggs_png/egg_blue.png',
+                '99_ingredients/ingredients_png/yogurt_and_milk_png/milk_bottled.png',
+                '99_ingredients/ingredients_png/grains_png/corn_yellow.png',
+                '99_ingredients/ingredients_png/spices_png/vanilla.png',
+                '99_ingredients/ingredients_png/cheese_png/cheddar.png'
+            ];
+
+            const ingredientTextures = await Promise.all(
+                ingredientPaths.map(path => PIXI.Assets.load(path).catch(() => null))
+            );
+
+            // Filter out any failed loads
+            const validIngredientTextures = ingredientTextures.filter(t => t !== null);
+
+            // Filter sprites that fit within texture bounds
+            const validPlantSprites = plantSprites.filter(s =>
+                s.x + s.width <= plantTexture.width && s.y + s.height <= plantTexture.height
+            );
+            const validPropSprites = propSprites.filter(s =>
+                s.x + s.width <= propsTexture.width && s.y + s.height <= propsTexture.height
+            );
+
+            console.log(`[Environment] Valid plants: ${validPlantSprites.length}, Valid props: ${validPropSprites.length}`);
+
+            // Store sprite definitions globally for chunk creation
+            const shrubs = validPlantSprites.filter(s => s.height <= 50);
+            const trees = validPlantSprites.filter(s => s.height > 100);
+
+            window.decorationData = {
+                plantTexture: plantTexture,
+                propsTexture: propsTexture,
+                ingredientTextures: validIngredientTextures,
+                plantSprites: validPlantSprites,
+                propSprites: validPropSprites,
+                shrubSprites: shrubs,
+                treeSprites: trees,
+                altarSprite: altarSprite,
+                yellowLionSprites: window.yellowLionSprites,
+                blueLionSprites: window.blueLionSprites
+            };
+
+            console.log('[Environment] Stored decoration data for chunk generation');
+
+            const globalScale = 3; // Match grass scale for consistent pixel size
+
+            // Create ingredient collection altars at origin in a circle
+            originAltars = []; // Use global variable
+            const numIngredientTypes = validIngredientTextures.length;
+
+            // Adjust for altar aspect ratio (altars are wider than they are tall)
+            const altarAspectRatio = altarSprite.width / altarSprite.height; // 96/96 = 1.0 typically
+            const baseRadius = 450;
+            const radiusX = baseRadius * 1.2; // Increase X spacing by 20% to account for visual width
+            const radiusY = baseRadius;
+            const angleStep = (Math.PI * 2) / numIngredientTypes;
+
+            for (let i = 0; i < numIngredientTypes; i++) {
+                const angle = i * angleStep;
+                const x = Math.cos(angle) * radiusX; // Use wider X radius
+                const y = Math.sin(angle) * radiusY; // Use standard Y radius
+
+                // Create altar
+                const altarTexture = new PIXI.Texture({
+                    source: propsTexture.source,
+                    frame: new PIXI.Rectangle(altarSprite.x, altarSprite.y, altarSprite.width, altarSprite.height)
+                });
+
+                const altar = new PIXI.Sprite(altarTexture);
+                altar.anchor.set(0.5, 0.8);
+                altar.scale.set(globalScale);
+                altar.x = x;
+                altar.y = y;
+                altar.zIndex = -1000; // Always behind player
+
+                altar.userData = {
+                    type: 'origin_altar',
+                    isDepthSorted: true,
+                    hasCollision: false,
+                    ingredientIndex: i
+                };
+
+                // Add shadow to origin altar BEFORE adding altar
+                addShadowToSprite(altar, decorationContainer);
+
+                decorationContainer.addChild(altar);
+
+                // Add blackened ingredient on top
+                const ingredientTexture = validIngredientTextures[i];
+                const ingredient = new PIXI.Sprite(ingredientTexture);
+                ingredient.anchor.set(0.5, 0.5);
+
+                // Scale ingredient
+                const targetSize = 16 * globalScale; // 48 pixels
+                const ingredientScale = Math.min(
+                    targetSize / ingredient.width,
+                    targetSize / ingredient.height
+                );
+                ingredient.scale.set(ingredientScale);
+
+                // Position above altar
+                ingredient.x = x;
+                ingredient.y = y - (altarSprite.height * globalScale * 0.3);
+                ingredient.zIndex = 2501;
+
+                // Apply blackened tint
+                ingredient.tint = 0x333333; // Dark gray/blackened
+
+                ingredient.userData = {
+                    type: 'origin_ingredient',
+                    isDepthSorted: false,
+                    bobStartY: ingredient.y,
+                    bobPhase: i * 0.5,
+                    ingredientIndex: i,
+                    isBlackened: true,
+                    canPickup: false // Origin ingredients are display only, cannot be picked up
+                };
+
+                decorationContainer.addChild(ingredient);
+                // Do NOT add to allIngredients - these are display only
+                console.log(`[Pickup] Created display-only origin ingredient ${i}`);
+
+                // Create overlay sprite for pulsing effect (clone of altar)
+                const pulsingOverlay = new PIXI.Sprite(altarTexture);
+                pulsingOverlay.anchor.set(0.5, 0.8);
+                pulsingOverlay.scale.set(globalScale);
+                pulsingOverlay.x = x;
+                pulsingOverlay.y = y;
+                pulsingOverlay.zIndex = 2501; // Just above altar
+                pulsingOverlay.tint = 0xffff00; // Yellow tint
+                pulsingOverlay.alpha = 0; // Initially invisible
+                pulsingOverlay.blendMode = 'add'; // Additive blending for glow effect
+                decorationContainer.addChild(pulsingOverlay);
+
+                originAltars.push({
+                    altar: altar,
+                    ingredient: ingredient,
+                    ingredientIndex: i,
+                    pulsingOverlay: pulsingOverlay,
+                    isActive: false,
+                    pulseTime: 0
+                });
+
+                // Add to global altar positions for purple lion patrol
+                allAltarPositions.push({ x: x, y: y });
+            }
+
+            console.log(`[Origin Altars] Placed ${numIngredientTypes} ingredient collection altars at origin`);
+            console.log(`[Pickup] Total ingredients available for pickup: ${allIngredients.length} (excluding ${numIngredientTypes} display-only origin ingredients)`);
+
+            // Create interesting object at origin - a mystical shrine (hidden)
+            // const shrineBase = new PIXI.Graphics();
+            // shrineBase.circle(0, 0, 80);
+            // shrineBase.fill({ color: 0x4488ff, alpha: 0.3 });
+            // shrineBase.x = 0;
+            // shrineBase.y = 0;
+            // shrineBase.zIndex = 400; // Below rocks
+            // decorationContainer.addChild(shrineBase);
+
+            // Add pulsing glow to shrine
+            const shrineGlow = new PIXI.Graphics();
+            shrineGlow.circle(0, 0, 80);
+            shrineGlow.fill({ color: 0x88ccff, alpha: 0 });
+            shrineGlow.x = 0;
+            shrineGlow.y = 0;
+            shrineGlow.zIndex = 401;
+            shrineGlow.userData = { type: 'shrine_glow', pulseTime: 0 };
+            decorationContainer.addChild(shrineGlow);
+
+            // Store shrine glow for animation
+            window.shrineGlow = shrineGlow;
+
+            console.log('[Environment] Created origin altars and shrine. Decorations will be chunk-loaded.');
+        }
+
+        function createElephantSprites() {
+            const sprites = {};
+            ['down', 'up', 'left', 'right'].forEach(dir => {
+                const graphics = new PIXI.Graphics();
+
+                // Body
+                graphics.rect(16, 24, 32, 24);
+                graphics.fill(0x999999);
+
+                // Head
+                if (dir === 'down') {
+                    graphics.rect(20, 16, 24, 16);
+                    graphics.fill(0xaaaaaa);
+                    // Trunk
+                    graphics.rect(28, 32, 8, 16);
+                    graphics.fill(0xaaaaaa);
+                    // Eyes
+                    graphics.rect(24, 20, 4, 4);
+                    graphics.fill(0x000000);
+                    graphics.rect(36, 20, 4, 4);
+                    graphics.fill(0x000000);
+                } else if (dir === 'up') {
+                    graphics.rect(20, 32, 24, 16);
+                    graphics.fill(0xaaaaaa);
+                } else if (dir === 'left') {
+                    graphics.rect(16, 24, 16, 16);
+                    graphics.fill(0xaaaaaa);
+                    // Trunk
+                    graphics.rect(8, 32, 12, 8);
+                    graphics.fill(0xaaaaaa);
+                    graphics.rect(20, 28, 4, 4);
+                    graphics.fill(0x000000);
+                } else if (dir === 'right') {
+                    graphics.rect(32, 24, 16, 16);
+                    graphics.fill(0xaaaaaa);
+                    // Trunk
+                    graphics.rect(44, 32, 12, 8);
+                    graphics.fill(0xaaaaaa);
+                    graphics.rect(40, 28, 4, 4);
+                    graphics.fill(0x000000);
+                }
+
+                // Legs
+                graphics.rect(20, 48, 6, 8);
+                graphics.fill(0x888888);
+                graphics.rect(38, 48, 6, 8);
+                graphics.fill(0x888888);
+
+                sprites[dir] = app.renderer.generateTexture(graphics);
+            });
+            return sprites;
+        }
+
+        function createLionSprites(type = 'yellow') {
+            const sprites = {};
+
+            // Color schemes for different lion types
+            const colors = {
+                yellow: {
+                    body: 0xcc8800,
+                    head: 0xdda520,
+                    mane: 0x8b4500,
+                    legs: 0xaa6600,
+                    eyes: 0xff0000
+                },
+                blue: {
+                    body: 0x4488cc,
+                    head: 0x5599dd,
+                    mane: 0x224466,
+                    legs: 0x3377aa,
+                    eyes: 0x00ffff
+                }
+            };
+
+            const colorScheme = colors[type] || colors.yellow;
+
+            ['down', 'up', 'left', 'right'].forEach(dir => {
+                const graphics = new PIXI.Graphics();
+
+                // Body
+                graphics.rect(16, 24, 32, 20);
+                graphics.fill(colorScheme.body);
+
+                // Head with mane
+                if (dir === 'down') {
+                    graphics.rect(20, 20, 24, 16);
+                    graphics.fill(colorScheme.head);
+                    // Mane
+                    graphics.rect(16, 16, 8, 8);
+                    graphics.fill(colorScheme.mane);
+                    graphics.rect(40, 16, 8, 8);
+                    graphics.fill(colorScheme.mane);
+                    graphics.rect(24, 12, 16, 8);
+                    graphics.fill(colorScheme.mane);
+                    // Eyes
+                    graphics.rect(24, 24, 4, 4);
+                    graphics.fill(colorScheme.eyes);
+                    graphics.rect(36, 24, 4, 4);
+                    graphics.fill(colorScheme.eyes);
+                } else if (dir === 'up') {
+                    graphics.rect(20, 28, 24, 16);
+                    graphics.fill(colorScheme.head);
+                    graphics.rect(16, 28, 8, 8);
+                    graphics.fill(colorScheme.mane);
+                    graphics.rect(40, 28, 8, 8);
+                    graphics.fill(colorScheme.mane);
+                } else {
+                    graphics.rect(dir === 'left' ? 12 : 32, 26, 20, 16);
+                    graphics.fill(colorScheme.head);
+                    graphics.rect(dir === 'left' ? 20 : 32, 20, 12, 8);
+                    graphics.fill(colorScheme.mane);
+                    graphics.rect(dir === 'left' ? 16 : 44, 30, 4, 4);
+                    graphics.fill(colorScheme.eyes);
+                }
+
+                // Legs
+                graphics.rect(20, 44, 6, 8);
+                graphics.fill(colorScheme.legs);
+                graphics.rect(38, 44, 6, 8);
+                graphics.fill(colorScheme.legs);
+
+                sprites[dir] = app.renderer.generateTexture(graphics);
+            });
+            return sprites;
+        }
+
+        function createPlayer(sprites) {
+            const sprite = new PIXI.Sprite(sprites.down);
+            sprite.anchor.set(0.5);
+
+            return {
+                sprite,
+                sprites,
+                direction: 'down',
+                speed: 200,
+                runSpeed: 400,
+                velocity: { x: 0, y: 0 },
+                keys: {},
+                stamina: 100,
+                maxStamina: 100,
+                staminaDrainRate: 30, // Stamina per second when running
+                staminaRegenRate: 20, // Stamina per second when not running
+                isRunning: false,
+                inBlueLionFOV: false, // Track if in blue lion's FOV
+
+                update(delta) {
+                    // Handle input
+                    this.velocity.x = 0;
+                    this.velocity.y = 0;
+
+                    if (this.keys['w'] || this.keys['ArrowUp']) this.velocity.y = -1;
+                    if (this.keys['s'] || this.keys['ArrowDown']) this.velocity.y = 1;
+                    if (this.keys['a'] || this.keys['ArrowLeft']) this.velocity.x = -1;
+                    if (this.keys['d'] || this.keys['ArrowRight']) this.velocity.x = 1;
+
+                    // Update direction
+                    if (this.keys['ArrowUp'] || this.keys['w']) this.setDirection('up');
+                    else if (this.keys['ArrowDown'] || this.keys['s']) this.setDirection('down');
+                    else if (this.keys['ArrowLeft'] || this.keys['a']) this.setDirection('left');
+                    else if (this.keys['ArrowRight'] || this.keys['d']) this.setDirection('right');
+
+                    // Normalize
+                    const magnitude = Math.sqrt(this.velocity.x ** 2 + this.velocity.y ** 2);
+                    if (magnitude > 0) {
+                        this.velocity.x /= magnitude;
+                        this.velocity.y /= magnitude;
+                    }
+
+                    // Handle running (Shift key)
+                    const isMoving = magnitude > 0;
+                    const wantsToRun = this.keys['Shift'] === true;
+
+                    // Can only run if moving, shift is pressed, and have stamina
+                    if (isMoving && wantsToRun && this.stamina > 0) {
+                        this.isRunning = true;
+                        this.stamina = Math.max(0, this.stamina - this.staminaDrainRate * delta / 60);
+                    } else {
+                        this.isRunning = false;
+                        // Regenerate stamina when not running
+                        if (!isMoving || !wantsToRun) {
+                            this.stamina = Math.min(this.maxStamina, this.stamina + this.staminaRegenRate * delta / 60);
+                        }
+                    }
+
+                    // Calculate new position with speed modifier
+                    let currentSpeed = this.isRunning ? this.runSpeed : this.speed;
+
+                    // Blue lion FOV slows player by 50%
+                    if (this.inBlueLionFOV) {
+                        currentSpeed *= 0.5;
+                    }
+
+                    const newX = this.sprite.x + this.velocity.x * currentSpeed * delta / 60;
+                    const newY = this.sprite.y + this.velocity.y * currentSpeed * delta / 60;
+
+                    // Check collision with rocks using pixel-perfect collision
+                    let collided = false;
+                    const playerRadius = 12; // Player collision radius
+
+                    // Check collisions in decorationContainer
+                    if (decorationContainer) {
+                        for (const sprite of decorationContainer.children) {
+                            if (sprite.userData && sprite.userData.hasCollision && sprite.userData.collisionMask) {
+                                const mask = sprite.userData.collisionMask;
+                                const scale = sprite.userData.scale;
+                                const maskWidth = sprite.userData.maskWidth;
+                                const maskHeight = sprite.userData.maskHeight;
+
+                                // Calculate rock's top-left position based on anchor (0.5, 0.8)
+                                const rockLeft = sprite.x - (maskWidth * scale) * 0.5;
+                                const rockTop = sprite.y - (maskHeight * scale) * 0.8;
+
+                                // Check if player is near the rock (broad phase)
+                                const scaledWidth = maskWidth * scale;
+                                const scaledHeight = maskHeight * scale;
+
+                                if (newX + playerRadius < rockLeft || newX - playerRadius > rockLeft + scaledWidth ||
+                                    newY + playerRadius < rockTop || newY - playerRadius > rockTop + scaledHeight) {
+                                    continue; // Skip pixel check if not even close
+                                }
+
+                                // Pixel-perfect collision check
+                                // Check pixels in a circle around the player
+                                for (let dy = -playerRadius; dy <= playerRadius; dy++) {
+                                    for (let dx = -playerRadius; dx <= playerRadius; dx++) {
+                                        if (dx * dx + dy * dy > playerRadius * playerRadius) continue;
+
+                                        const checkX = newX + dx;
+                                        const checkY = newY + dy;
+
+                                        // Convert to rock's local coordinates
+                                        const localX = Math.floor((checkX - rockLeft) / scale);
+                                        const localY = Math.floor((checkY - rockTop) / scale);
+
+                                        // Check if this pixel is solid in the mask
+                                        if (localX >= 0 && localX < maskWidth && localY >= 0 && localY < maskHeight) {
+                                            if (mask.has(`${localX},${localY}`)) {
+                                                collided = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (collided) break;
+                                }
+
+                                if (collided) break;
+                            }
+                        }
+                    }
+
+                    // Check collisions in loaded decoration chunks
+                    if (!collided) {
+                        for (const [chunkKey, chunkContainer] of loadedDecorationChunks) {
+                            for (const sprite of chunkContainer.children) {
+                                if (sprite.userData && sprite.userData.hasCollision && sprite.userData.collisionMask) {
+                                    const mask = sprite.userData.collisionMask;
+                                    const scale = sprite.userData.scale;
+                                    const maskWidth = sprite.userData.maskWidth;
+                                    const maskHeight = sprite.userData.maskHeight;
+
+                                    // Calculate rock's top-left position based on anchor (0.5, 0.8)
+                                    const rockLeft = sprite.x - (maskWidth * scale) * 0.5;
+                                    const rockTop = sprite.y - (maskHeight * scale) * 0.8;
+
+                                    // Check if player is near the rock (broad phase)
+                                    const scaledWidth = maskWidth * scale;
+                                    const scaledHeight = maskHeight * scale;
+
+                                    if (newX + playerRadius < rockLeft || newX - playerRadius > rockLeft + scaledWidth ||
+                                        newY + playerRadius < rockTop || newY - playerRadius > rockTop + scaledHeight) {
+                                        continue; // Skip pixel check if not even close
+                                    }
+
+                                    // Pixel-perfect collision check
+                                    for (let dy = -playerRadius; dy <= playerRadius; dy++) {
+                                        for (let dx = -playerRadius; dx <= playerRadius; dx++) {
+                                            if (dx * dx + dy * dy > playerRadius * playerRadius) continue;
+
+                                            const checkX = newX + dx;
+                                            const checkY = newY + dy;
+
+                                            // Convert to rock's local coordinates
+                                            const localX = Math.floor((checkX - rockLeft) / scale);
+                                            const localY = Math.floor((checkY - rockTop) / scale);
+
+                                            // Check if this pixel is solid in the mask
+                                            if (localX >= 0 && localX < maskWidth && localY >= 0 && localY < maskHeight) {
+                                                if (mask.has(`${localX},${localY}`)) {
+                                                    collided = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if (collided) break;
+                                    }
+
+                                    if (collided) break;
+                                }
+                            }
+                            if (collided) break;
+                        }
+                    }
+
+                    // Update position only if no collision
+                    if (!collided) {
+                        this.sprite.x = newX;
+                        this.sprite.y = newY;
+                    }
+                },
+
+                setDirection(dir) {
+                    if (this.direction !== dir) {
+                        this.direction = dir;
+                        this.sprite.texture = this.sprites[dir];
+                        // Update shadow texture
+                        if (this.sprite.userData && this.sprite.userData.shadow) {
+                            this.sprite.userData.shadow.texture = this.sprites[dir];
+                        }
+                    }
+                }
+            };
+        }
+
+        function createLion(sprites, x, y, type = 'yellow') {
+            const container = new PIXI.Container();
+            container.x = x;
+            container.y = y;
+
+            // Type-specific properties
+            const typeConfig = {
+                yellow: {
+                    fovDistance: 250,
+                    fovAngle: Math.PI / 3,
+                    fovColor: 0xffff00,
+                    speed: 100
+                },
+                blue: {
+                    fovDistance: 300,
+                    fovAngle: Math.PI / 6, // Narrower FOV
+                    fovColor: 0x4488ff,
+                    speed: 80 // Slower
+                },
+                purple: {
+                    fovDistance: 400,
+                    fovAngle: Math.PI / 2, // Wide FOV
+                    fovColor: 0x9900ff,
+                    speed: 120 // Faster boss lion
+                }
+            };
+
+            const config = typeConfig[type] || typeConfig.yellow;
+
+            // FOV cone
+            const fov = new PIXI.Graphics();
+            container.addChild(fov);
+
+            // Shadow
+            const shadow = new PIXI.Sprite(sprites.down);
+            shadow.anchor.set(0.5);
+            shadow.tint = 0x000000;
+            shadow.alpha = 0.45;
+            shadow.x = 4;  // Upper right
+            shadow.y = -4; // Upper right (negative for up)
+            container.addChild(shadow);
+
+            // Sprite
+            const sprite = new PIXI.Sprite(sprites.down);
+            sprite.anchor.set(0.5);
+            container.addChild(sprite);
+
+            // Alert (!) - visual detection
+            const alert = new PIXI.Text({ text: '!', style: {
+                fontSize: 32,
+                fill: type === 'blue' ? 0x00ffff : 0xff0000,
+                fontWeight: 'bold'
+            }});
+            alert.anchor.set(0.5);
+            alert.y = -50;
+            alert.visible = false;
+            container.addChild(alert);
+
+            // Question mark (?) - sound detection
+            const questionMark = new PIXI.Text({ text: '?', style: {
+                fontSize: 32,
+                fill: 0xffaa00,
+                fontWeight: 'bold'
+            }});
+            questionMark.anchor.set(0.5);
+            questionMark.y = -50;
+            questionMark.visible = false;
+            container.addChild(questionMark);
+
+            // Purple lion boss effects
+            let purpleAura = null;
+            let sparkles = [];
+            if (type === 'purple') {
+                // Pulsing purple aura circle
+                purpleAura = new PIXI.Graphics();
+                purpleAura.zIndex = -1; // Behind the lion
+                container.addChild(purpleAura);
+
+                // Create sparkle particles
+                for (let i = 0; i < 12; i++) {
+                    const sparkle = new PIXI.Graphics();
+                    sparkle.star(0, 0, 4, 3, 2);
+                    sparkle.fill({ color: 0xff00ff, alpha: 0.8 });
+                    sparkle.userData = {
+                        angle: (Math.PI * 2 * i) / 12,
+                        distance: 60,
+                        speed: 0.02 + Math.random() * 0.01
+                    };
+                    container.addChild(sparkle);
+                    sparkles.push(sparkle);
+                }
+            }
+
+            return {
+                container,
+                sprite,
+                shadow,
+                sprites,
+                fov,
+                alert,
+                questionMark,
+                type,
+                direction: 'down',
+                speed: config.speed,
+                velocity: { x: 0, y: 0 },
+                fovDistance: config.fovDistance,
+                fovAngle: config.fovAngle,
+                fovColor: config.fovColor,
+                soundDetectionRadius: 200, // Radius for hearing running sounds
+                isIdle: true,
+                idleTimer: 0,
+                idleDuration: 1,
+                roamTimer: 0,
+                roamDuration: 2,
+                roamDirection: { x: 0, y: 0 },
+                playerDetected: false,
+                isChasing: false, // True once player detected, only resets on hit
+                detectionLevel: 0, // 0-1, how likely to be detected (gradient)
+                alertTimer: 0,
+                soundDetected: false,
+                soundTimer: 0,
+                lastSoundLocation: null,
+                investigateTimer: 0,
+                investigateDelayTimer: 0, // Delay before starting to investigate
+                hitPlayer: false,
+                hitPauseTimer: 0,
+                bounceVelocity: { x: 0, y: 0 },
+                isRetrieving: false,
+                targetItem: null,
+                retrievalState: null, // 'seeking' or 'returning'
+                purpleAura: purpleAura,
+                sparkles: sparkles,
+                purpleAuraTime: 0, // For pulsing animation
+                targetAltar: null, // Purple lion's current target altar for patrol
+                patrolRadius: 150, // How close purple lion patrols around altars
+
+                update(delta, playerPos, playerIsRunning) {
+                    // Purple lion boss effects
+                    if (this.type === 'purple') {
+                        this.purpleAuraTime += delta / 60;
+
+                        // Pulsing aura
+                        if (this.purpleAura) {
+                            const pulseSize = 80 + Math.sin(this.purpleAuraTime * 2) * 15;
+                            const pulseAlpha = 0.2 + Math.sin(this.purpleAuraTime * 2) * 0.1;
+                            this.purpleAura.clear();
+                            this.purpleAura.circle(0, 0, pulseSize);
+                            this.purpleAura.fill({ color: 0x9900ff, alpha: pulseAlpha });
+                        }
+
+                        // Rotating sparkles
+                        this.sparkles.forEach(sparkle => {
+                            sparkle.userData.angle += sparkle.userData.speed;
+                            const distance = sparkle.userData.distance;
+                            sparkle.x = Math.cos(sparkle.userData.angle) * distance;
+                            sparkle.y = Math.sin(sparkle.userData.angle) * distance;
+                        });
+                    }
+
+
+                    // Check collision with player
+                    const dx = playerPos.x - container.x;
+                    const dy = playerPos.y - container.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+                    const hitDistance = 40; // Collision radius
+
+                    // Handle hit pause
+                    if (this.hitPauseTimer > 0) {
+                        this.hitPauseTimer -= delta / 60;
+                        // Apply bounce velocity during pause
+                        container.x += this.bounceVelocity.x * this.speed * delta / 60;
+                        container.y += this.bounceVelocity.y * this.speed * delta / 60;
+
+                        // Gradually reduce bounce velocity
+                        this.bounceVelocity.x *= 0.95;
+                        this.bounceVelocity.y *= 0.95;
+
+                        return; // Skip normal AI during pause
+                    }
+
+                    // Handle retrieval behavior (seeking and returning item)
+                    if (this.isRetrieving && this.targetItem) {
+                        const retrievalSpeed = this.speed * 2; // Double speed during retrieval
+
+                        if (this.retrievalState === 'seeking') {
+                            // Move towards the dropped item
+                            const itemDx = this.targetItem.x - container.x;
+                            const itemDy = this.targetItem.y - container.y;
+                            const itemDistance = Math.sqrt(itemDx * itemDx + itemDy * itemDy);
+
+                            if (itemDistance < 30) {
+                                // Pick up the item
+                                this.targetItem.visible = false;
+                                this.retrievalState = 'returning';
+                                console.log(`[Lion] Picked up ingredient, returning to altar`);
+                            } else {
+                                // Move towards item
+                                this.velocity.x = itemDx / itemDistance;
+                                this.velocity.y = itemDy / itemDistance;
+                                container.x += this.velocity.x * retrievalSpeed * delta / 60;
+                                container.y += this.velocity.y * retrievalSpeed * delta / 60;
+
+                                // Update sprite direction
+                                if (Math.abs(itemDx) > Math.abs(itemDy)) {
+                                    this.setDirection(itemDx > 0 ? 'right' : 'left');
+                                } else {
+                                    this.setDirection(itemDy > 0 ? 'down' : 'up');
+                                }
+                            }
+                        } else if (this.retrievalState === 'returning') {
+                            // Return to source altar
+                            const sourceAltar = this.targetItem.userData.sourceAltar;
+                            const altarDx = sourceAltar.x - container.x;
+                            const altarDy = sourceAltar.y - container.y;
+                            const altarDistance = Math.sqrt(altarDx * altarDx + altarDy * altarDy);
+
+                            if (altarDistance < 30) {
+                                // Place item back on altar
+                                this.targetItem.x = sourceAltar.x;
+                                this.targetItem.y = sourceAltar.y - 86;
+                                this.targetItem.userData.bobStartY = this.targetItem.y;
+                                this.targetItem.visible = true;
+                                this.isRetrieving = false;
+                                this.targetItem = null;
+                                this.retrievalState = null;
+                                console.log(`[Lion] Returned ingredient to altar`);
+                            } else {
+                                // Move towards altar
+                                this.velocity.x = altarDx / altarDistance;
+                                this.velocity.y = altarDy / altarDistance;
+                                container.x += this.velocity.x * retrievalSpeed * delta / 60;
+                                container.y += this.velocity.y * retrievalSpeed * delta / 60;
+
+                                // Update sprite direction
+                                if (Math.abs(altarDx) > Math.abs(altarDy)) {
+                                    this.setDirection(altarDx > 0 ? 'right' : 'left');
+                                } else {
+                                    this.setDirection(altarDy > 0 ? 'down' : 'up');
+                                }
+                            }
+                        }
+
+                        return; // Skip normal AI during retrieval
+                    }
+
+                    // Check if lion hit the player
+                    if (distance < hitDistance && !this.hitPlayer) {
+                        this.hitPlayer = true;
+                        this.hitPauseTimer = 0.33; // Pause for 1/3 second
+                        this.isChasing = false; // Stop chasing after hit
+                        this.playerDetected = false; // Clear detection
+
+                        // Drop carried item if player is holding one
+                        console.log(`[Drop] Lion hit player! carriedItem: ${carriedItem ? 'YES' : 'NO'}`);
+                        let droppedItem = null;
+                        if (carriedItem) {
+                            console.log(`[Drop] Dropping item due to lion hit at (${playerPos.x}, ${playerPos.y})`);
+                            carriedItem.x = playerPos.x;
+                            carriedItem.y = playerPos.y - 50; // Drop above player to avoid immediate re-pickup
+                            carriedItem.userData.bobStartY = carriedItem.y;
+                            carriedItem.visible = true;
+
+                            // Remove carried item icon
+                            if (carriedItemIcon) {
+                                decorationContainer.removeChild(carriedItemIcon);
+                                carriedItemIcon = null;
+                                console.log(`[Drop] Removed carried item icon due to lion hit`);
+                            }
+
+                            droppedItem = carriedItem; // Store reference for lion to retrieve
+                            carriedItem = null;
+                            pickupCooldown = 0.5; // Half-second cooldown before picking up again
+                            console.log(`[Drop] Item dropped successfully due to lion hit, cooldown set to 0.5s`);
+                        }
+
+                        // Lion enters retrieval mode
+                        if (droppedItem) {
+                            this.isRetrieving = true;
+                            this.targetItem = droppedItem;
+                            this.retrievalState = 'seeking'; // States: 'seeking', 'carrying', 'returning'
+                            console.log(`[Lion] Lion entering retrieval mode for ingredient ${droppedItem.userData.ingredientIndex}`);
+                        }
+
+                        // Bounce away from player
+                        const bounceAngle = Math.atan2(-dy, -dx); // Opposite direction
+                        this.bounceVelocity.x = Math.cos(bounceAngle) * 1.5;
+                        this.bounceVelocity.y = Math.sin(bounceAngle) * 1.5;
+
+                        return; // Start pause immediately
+                    }
+
+                    // Reset hit flag when far enough from player
+                    if (distance > hitDistance * 1.5) {
+                        this.hitPlayer = false;
+                    }
+
+                    let lionAngle = 0;
+                    if (this.direction === 'right') lionAngle = 0;
+                    else if (this.direction === 'down') lionAngle = Math.PI / 2;
+                    else if (this.direction === 'left') lionAngle = Math.PI;
+                    else if (this.direction === 'up') lionAngle = -Math.PI / 2;
+
+                    const angleToPlayer = Math.atan2(dy, dx);
+                    let angleDiff = angleToPlayer - lionAngle;
+                    while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                    while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+                    // Calculate detection level as a gradient (0-1)
+                    let detectionLevel = 0;
+
+                    if (distance < this.fovDistance && Math.abs(angleDiff) < this.fovAngle / 2) {
+                        // Distance factor: closer = higher detection (1.0 at center, 0 at edge)
+                        const distanceFactor = 1 - (distance / this.fovDistance);
+
+                        // Angle factor: centered = higher detection (1.0 at center, 0 at edge)
+                        const angleFactor = 1 - (Math.abs(angleDiff) / (this.fovAngle / 2));
+
+                        // Combined detection level (average of both factors)
+                        detectionLevel = (distanceFactor + angleFactor) / 2;
+                    }
+
+                    this.detectionLevel = detectionLevel;
+
+                    // Random chance based on detection level (checked each frame)
+                    // Higher detection level = higher chance per frame
+                    const wasDetected = this.playerDetected;
+                    const detectionChance = detectionLevel * 0.1; // 10% max chance per frame at full detection
+
+                    if (!this.playerDetected && detectionLevel > 0 && Math.random() < detectionChance) {
+                        this.playerDetected = true;
+                    }
+
+                    // Start chasing once player is detected
+                    if (this.playerDetected && !wasDetected) {
+                        this.alertTimer = 2;
+                        this.isChasing = true; // Begin chase, persists until hit
+                    }
+
+                    // Check sound detection (player running nearby)
+                    const wasSoundDetected = this.soundDetected;
+                    this.soundDetected = playerIsRunning && distance < this.soundDetectionRadius && !this.playerDetected;
+
+                    if (this.soundDetected && !wasSoundDetected) {
+                        this.soundTimer = 3; // Show ? for 3 seconds
+                        this.lastSoundLocation = { x: playerPos.x, y: playerPos.y };
+                        this.investigateDelayTimer = 1.5; // Wait 1.5 seconds before investigating
+                        this.investigateTimer = 5; // Investigate for 5 seconds after delay
+                    }
+
+                    // Update investigation delay
+                    if (this.investigateDelayTimer > 0) {
+                        this.investigateDelayTimer -= delta / 60;
+                    }
+
+                    // Update alert indicators
+                    if (this.alertTimer > 0) {
+                        this.alertTimer -= delta / 60;
+                        alert.visible = true;
+                        questionMark.visible = false;
+                    } else {
+                        alert.visible = false;
+                    }
+
+                    if (this.soundTimer > 0 && !this.playerDetected) {
+                        this.soundTimer -= delta / 60;
+                        questionMark.visible = true;
+                    } else if (!this.soundDetected) {
+                        questionMark.visible = false;
+                    }
+
+                    // Render FOV with smooth gradient
+                    fov.clear();
+
+                    // Draw multiple layers for smooth gradient effect
+                    const layers = 15; // More layers for smoother gradient
+                    for (let i = layers; i > 0; i--) {
+                        const layerRadius = (this.fovDistance / layers) * i;
+                        const normalizedPosition = i / layers; // 0 at center, 1 at edge
+
+                        // Quadratic falloff for smoother gradient (brighter in center)
+                        const layerAlpha = 0.25 * (1 - normalizedPosition) * (1 - normalizedPosition);
+
+                        fov.moveTo(0, 0);
+                        fov.arc(0, 0, layerRadius, lionAngle - this.fovAngle / 2, lionAngle + this.fovAngle / 2);
+                        fov.fill({ color: this.playerDetected ? 0xff0000 : this.fovColor, alpha: layerAlpha });
+                    }
+
+                    // AI - Priority: Chase > Investigate (sound) > Roam
+                    if (this.isChasing) {
+                        // Chase the player continuously until hit
+                        const magnitude = Math.sqrt(dx * dx + dy * dy);
+                        if (magnitude > 0) {
+                            this.velocity.x = dx / magnitude;
+                            this.velocity.y = dy / magnitude;
+                        }
+                    } else if (this.investigateTimer > 0 && this.lastSoundLocation && this.investigateDelayTimer <= 0) {
+                        // Investigate last heard sound location (only after delay)
+                        this.investigateTimer -= delta / 60;
+                        const sdx = this.lastSoundLocation.x - container.x;
+                        const sdy = this.lastSoundLocation.y - container.y;
+                        const soundDist = Math.sqrt(sdx * sdx + sdy * sdy);
+
+                        if (soundDist > 20) {
+                            this.velocity.x = sdx / soundDist;
+                            this.velocity.y = sdy / soundDist;
+                        } else {
+                            // Reached sound location, return to roaming
+                            this.investigateTimer = 0;
+                            this.lastSoundLocation = null;
+                            this.isIdle = true;
+                        }
+                    } else {
+                        // Normal roaming behavior (or altar patrol for purple lion)
+                        if (this.type === 'purple') {
+                            // Purple lion patrols around altars
+                            // Find nearest altar if no target or if current target is too far
+                            if (!this.targetAltar || allAltarPositions.length === 0) {
+                                // Find nearest altar
+                                let nearestAltar = null;
+                                let nearestDist = Infinity;
+
+                                for (const altar of allAltarPositions) {
+                                    const distToAltar = Math.sqrt(
+                                        (altar.x - container.x) ** 2 +
+                                        (altar.y - container.y) ** 2
+                                    );
+                                    if (distToAltar < nearestDist) {
+                                        nearestDist = distToAltar;
+                                        nearestAltar = altar;
+                                    }
+                                }
+
+                                this.targetAltar = nearestAltar;
+                            }
+
+                            if (this.targetAltar) {
+                                // Calculate distance to target altar
+                                const altarDx = this.targetAltar.x - container.x;
+                                const altarDy = this.targetAltar.y - container.y;
+                                const distToAltar = Math.sqrt(altarDx * altarDx + altarDy * altarDy);
+
+                                // If too far from altar, move towards it
+                                if (distToAltar > this.patrolRadius) {
+                                    this.velocity.x = altarDx / distToAltar;
+                                    this.velocity.y = altarDy / distToAltar;
+                                } else {
+                                    // Within patrol radius - circle the altar
+                                    // Get angle to altar center
+                                    const angleToCenter = Math.atan2(altarDy, altarDx);
+                                    // Move perpendicular to radius (circle motion)
+                                    const circleAngle = angleToCenter + Math.PI / 2;
+                                    this.velocity.x = Math.cos(circleAngle);
+                                    this.velocity.y = Math.sin(circleAngle);
+
+                                    // Occasionally pick a new altar (every 10 seconds or so)
+                                    if (Math.random() < 0.002) { // ~0.2% chance per frame at 60fps = ~once per 8 seconds
+                                        this.targetAltar = null;
+                                    }
+                                }
+                            } else {
+                                // No altars available - idle
+                                this.velocity.x = 0;
+                                this.velocity.y = 0;
+                            }
+                        } else {
+                            // Normal roaming for other lion types
+                            if (this.isIdle) {
+                                this.idleTimer += delta / 60;
+                                this.velocity.x = 0;
+                                this.velocity.y = 0;
+
+                                if (this.idleTimer >= this.idleDuration) {
+                                    const angle = Math.random() * Math.PI * 2;
+                                    this.roamDirection.x = Math.cos(angle);
+                                    this.roamDirection.y = Math.sin(angle);
+                                    this.roamDuration = 1 + Math.random() * 3;
+                                    this.roamTimer = 0;
+                                    this.isIdle = false;
+                                }
+                            } else {
+                                this.roamTimer += delta / 60;
+                                this.velocity.x = this.roamDirection.x;
+                                this.velocity.y = this.roamDirection.y;
+
+                                if (this.roamTimer >= this.roamDuration) {
+                                    this.isIdle = true;
+                                    this.idleTimer = 0;
+                                    this.idleDuration = 0.5 + Math.random() * 2;
+                                }
+                            }
+                        }
+                    }
+
+                    // Update direction
+                    if (Math.abs(this.velocity.x) > Math.abs(this.velocity.y)) {
+                        this.setDirection(this.velocity.x > 0 ? 'right' : 'left');
+                    } else if (Math.abs(this.velocity.y) > 0.01) {
+                        this.setDirection(this.velocity.y > 0 ? 'down' : 'up');
+                    }
+
+                    // Update position
+                    container.x += this.velocity.x * this.speed * delta / 60;
+                    container.y += this.velocity.y * this.speed * delta / 60;
+                },
+
+                setDirection(dir) {
+                    if (this.direction !== dir) {
+                        this.direction = dir;
+                        sprite.texture = this.sprites[dir];
+                        // Update shadow texture
+                        shadow.texture = this.sprites[dir];
+                    }
+                }
+            };
+        }
+
+        function createUI() {
+            uiContainer = new PIXI.Container();
+            app.stage.addChild(uiContainer);
+
+            // Stealth meter
+            stealthMeterText = new PIXI.Text({
+                text: 'Stealth: 0%',
+                style: { fontSize: 20, fill: 0xff0000, fontWeight: 'bold' }
+            });
+            stealthMeterText.position.set(10, app.screen.height - 100);
+            uiContainer.addChild(stealthMeterText);
+
+            // Stealth meter background
+            const stealthBg = new PIXI.Graphics();
+            stealthBg.rect(10, app.screen.height - 70, 200, 20);
+            stealthBg.fill(0x333333);
+            stealthBg.rect(10, app.screen.height - 70, 200, 20);
+            stealthBg.stroke({ width: 2, color: 0xffffff });
+            uiContainer.addChild(stealthBg);
+
+            // Stealth meter bar (dynamic)
+            stealthMeterBar = new PIXI.Graphics();
+            uiContainer.addChild(stealthMeterBar);
+
+            // Stamina meter
+            staminaMeterText = new PIXI.Text({
+                text: 'Stamina: 100%',
+                style: { fontSize: 20, fill: 0x00aaff, fontWeight: 'bold' }
+            });
+            staminaMeterText.position.set(10, app.screen.height - 170);
+            uiContainer.addChild(staminaMeterText);
+
+            // Stamina meter background
+            const staminaBg = new PIXI.Graphics();
+            staminaBg.rect(10, app.screen.height - 140, 200, 20);
+            staminaBg.fill(0x333333);
+            staminaBg.rect(10, app.screen.height - 140, 200, 20);
+            staminaBg.stroke({ width: 2, color: 0xffffff });
+            uiContainer.addChild(staminaBg);
+
+            // Stamina meter bar (dynamic)
+            staminaMeterBar = new PIXI.Graphics();
+            uiContainer.addChild(staminaMeterBar);
+        }
+
+        function gameLoop(delta) {
+            // Spawn purple lion at a chunk altar once available and player has moved away from origin
+            if (!purpleLionSpawned && allAltarPositions.length > 10) { // Wait for some chunk altars to load (origin has 10)
+                const playerDistFromOrigin = Math.sqrt(player.sprite.x ** 2 + player.sprite.y ** 2);
+
+                if (playerDistFromOrigin > 800) { // Player has moved away from spawn
+                    // Find a chunk altar (not an origin altar) that's reasonably far from origin
+                    const chunkAltars = allAltarPositions.filter(altar => {
+                        const distFromOrigin = Math.sqrt(altar.x ** 2 + altar.y ** 2);
+                        return distFromOrigin > 1000; // Must be at least 1000 pixels from origin
+                    });
+
+                    if (chunkAltars.length > 0) {
+                        // Pick a random chunk altar
+                        const randomAltar = chunkAltars[Math.floor(Math.random() * chunkAltars.length)];
+
+                        // Spawn purple lion at this altar
+                        const purpleLion = createLion(window.purpleLionSprites, randomAltar.x, randomAltar.y, 'purple');
+                        purpleLion.container.zIndex = 1500;
+                        lions.push(purpleLion);
+                        decorationContainer.addChild(purpleLion.container);
+
+                        purpleLionSpawned = true;
+                        console.log(`[Purple Lion] Spawned at altar (${randomAltar.x}, ${randomAltar.y})`);
+                    }
+                }
+            }
+
+            // Check if player is in any blue lion's FOV
+            player.inBlueLionFOV = false;
+            lions.forEach(lion => {
+                if (lion.type === 'blue' && lion.playerDetected) {
+                    player.inBlueLionFOV = true;
+                }
+            });
+
+            // Apply blue tint to player if in blue lion FOV
+            if (player.inBlueLionFOV) {
+                player.sprite.tint = 0x8888ff; // Blue tint
+            } else {
+                player.sprite.tint = 0xffffff; // Normal color
+            }
+
+            // Update player
+            player.update(delta);
+
+            // Update player shadow position
+            if (player.sprite.userData && player.sprite.userData.shadow) {
+                player.sprite.userData.shadow.x = player.sprite.x + 4;  // Upper right
+                player.sprite.userData.shadow.y = player.sprite.y - 4;  // Upper right (negative for up)
+            }
+
+            // Update pickup cooldown
+            if (pickupCooldown > 0) {
+                pickupCooldown -= delta / 60;
+            }
+
+            // Check for item pickup
+            if (!carriedItem && pickupCooldown <= 0) {
+                const pickupRadius = 40; // Pickup distance
+                let checkedCount = 0;
+                let nearbyCount = 0;
+
+                for (let ingredient of allIngredients) {
+                    checkedCount++;
+
+                    if (!ingredient.userData.canPickup || !ingredient.visible) {
+                        continue;
+                    }
+
+                    const dx = player.sprite.x - ingredient.x;
+                    const dy = player.sprite.y - ingredient.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+
+                    if (distance < 100) {
+                        nearbyCount++;
+                        console.log(`[Pickup] Ingredient nearby at distance ${distance.toFixed(2)}, visible: ${ingredient.visible}, canPickup: ${ingredient.userData.canPickup}`);
+                    }
+
+                    if (distance < pickupRadius) {
+                        // Pick up the item
+                        console.log(`[Pickup] PICKING UP ITEM! Distance: ${distance.toFixed(2)}`);
+                        carriedItem = ingredient;
+                        ingredient.visible = false; // Hide the ingredient in the world
+
+                        // Create carried item icon above player
+                        carriedItemIcon = new PIXI.Sprite(ingredient.texture);
+                        carriedItemIcon.anchor.set(0.5);
+                        const iconScale = 1.5; // Smaller icon
+                        carriedItemIcon.scale.set(iconScale);
+                        carriedItemIcon.x = player.sprite.x;
+                        carriedItemIcon.y = player.sprite.y - 60; // Above player
+                        carriedItemIcon.zIndex = player.sprite.zIndex + 100; // Always on top
+                        decorationContainer.addChild(carriedItemIcon);
+                        console.log(`[Pickup] Created carried item icon, carriedItem set`);
+
+                        break;
+                    }
+                }
+
+                if (checkedCount === 0) {
+                    console.log(`[Pickup] WARNING: allIngredients array is empty!`);
+                }
+            } else if (carriedItem) {
+                // Already carrying something
+            } else {
+                // Cooldown active
+            }
+
+            // Update carried item icon position
+            if (carriedItemIcon) {
+                carriedItemIcon.x = player.sprite.x;
+                carriedItemIcon.y = player.sprite.y - 60;
+                carriedItemIcon.zIndex = player.sprite.zIndex + 100;
+            }
+
+            // Check for altar placement
+            if (carriedItem) {
+                const altarCollisionRadius = 60; // Distance to activate altar
+                for (let altarData of originAltars) {
+                    if (altarData.isActive) continue; // Skip already activated altars
+
+                    const dx = player.sprite.x - altarData.altar.x;
+                    const dy = player.sprite.y - altarData.altar.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+
+                    if (distance < altarCollisionRadius) {
+                        // Check if carried item matches this altar's ingredient
+                        if (carriedItem.userData.ingredientIndex === altarData.ingredientIndex) {
+                            console.log(`[Altar] Player placed ingredient ${altarData.ingredientIndex} on altar!`);
+
+                            // Unmute the origin ingredient (remove blackened tint)
+                            altarData.ingredient.tint = 0xffffff; // Full color
+                            altarData.ingredient.userData.isBlackened = false;
+
+                            // Hide the carried item (we show the origin ingredient instead)
+                            carriedItem.visible = false;
+                            carriedItem.userData.canPickup = false; // Prevent pickup
+
+                            // Remove carried item icon
+                            if (carriedItemIcon) {
+                                decorationContainer.removeChild(carriedItemIcon);
+                                carriedItemIcon = null;
+                            }
+
+                            // Activate the altar
+                            altarData.isActive = true;
+                            altarData.pulseTime = 0;
+
+                            // Create line from altar to origin
+                            const line = new PIXI.Graphics();
+                            line.moveTo(altarData.altar.x, altarData.altar.y);
+                            line.lineTo(0, 0); // To origin
+                            line.stroke({ width: 3, color: 0xffdd00, alpha: 0.6 });
+                            lineContainer.addChild(line);
+                            altarData.line = line;
+
+                            carriedItem = null;
+                            console.log(`[Altar] Altar activated! Total active: ${originAltars.filter(a => a.isActive).length}`);
+
+                            // Check if all altars are now active - spawn victory cake!
+                            const activeAltarCount = originAltars.filter(a => a.isActive).length;
+                            if (activeAltarCount === originAltars.length && !cakeSprite) {
+                                console.log('[Victory] All ingredients collected! Spawning cake at origin!');
+
+                                // Load cake texture (using a fruit as placeholder cake)
+                                PIXI.Assets.load('99_fruits_and_nuts/fruits_png/strawberry.png').then(cakeTexture => {
+                                    cakeSprite = new PIXI.Sprite(cakeTexture);
+                                    cakeSprite.anchor.set(0.5, 0.5);
+                                    cakeSprite.scale.set(2.0); // Make it bigger
+                                    cakeSprite.x = 0;
+                                    cakeSprite.y = 0;
+                                    cakeSprite.zIndex = 5000; // Above everything
+
+                                    // Add pulsing animation
+                                    cakeSprite.userData = {
+                                        type: 'cake',
+                                        bobStartY: 0,
+                                        bobPhase: 0
+                                    };
+
+                                    decorationContainer.addChild(cakeSprite);
+                                    console.log('[Victory] Cake spawned at origin!');
+                                }).catch(err => {
+                                    console.error('[Victory] Failed to load cake texture:', err);
+                                });
+                            }
+
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Update pulsing overlay on active altars
+            const time = Date.now() * 0.001;
+            originAltars.forEach(altarData => {
+                if (altarData.isActive) {
+                    // Pulsing effect: alpha oscillates between 0.1 and 0.3 for subtle glow
+                    const pulseSpeed = 2;
+                    const minAlpha = 0.1;
+                    const maxAlpha = 0.3;
+                    const alpha = minAlpha + (maxAlpha - minAlpha) * (Math.sin(time * pulseSpeed) * 0.5 + 0.5);
+
+                    // Update overlay alpha for pulsing effect
+                    altarData.pulsingOverlay.alpha = alpha;
+
+                    // Update z-index to stay just above the altar
+                    altarData.pulsingOverlay.zIndex = altarData.altar.zIndex + 0.5;
+                }
+            });
+
+            // Update shrine glow at origin
+            if (window.shrineGlow) {
+                const activeAltarCount = originAltars.filter(a => a.isActive).length;
+                if (activeAltarCount > 0) {
+                    // Shrine glows brighter as more altars are activated
+                    const pulseSpeed = 1.5;
+                    const baseAlpha = 0.15 + (activeAltarCount / originAltars.length) * 0.2;
+                    const pulseAmount = 0.15;
+                    const alpha = baseAlpha + pulseAmount * (Math.sin(time * pulseSpeed) * 0.5 + 0.5);
+
+                    window.shrineGlow.clear();
+                    window.shrineGlow.circle(0, 0, 80);
+                    window.shrineGlow.fill({ color: 0x88ccff, alpha: alpha });
+                }
+            }
+
+            // Update lions
+            let purpleLionOnScreen = false;
+            lions.forEach(lion => {
+                lion.update(delta, { x: player.sprite.x, y: player.sprite.y }, player.isRunning);
+
+                // Check if purple lion is on screen
+                if (lion.type === 'purple') {
+                    const screenLeft = -world.x;
+                    const screenRight = -world.x + app.screen.width;
+                    const screenTop = -world.y;
+                    const screenBottom = -world.y + app.screen.height;
+
+                    if (lion.container.x > screenLeft && lion.container.x < screenRight &&
+                        lion.container.y > screenTop && lion.container.y < screenBottom) {
+                        purpleLionOnScreen = true;
+                    }
+                }
+            });
+
+            // Purple lion darkness effect
+            if (purpleLionOnScreen) {
+                purpleLionOnScreenTimer += delta / 60;
+                purpleLionOffScreenTimer = 0; // Reset off-screen timer
+
+                // After 3 seconds, activate darkness quickly (0.2 second transition)
+                if (purpleLionOnScreenTimer >= 3) {
+                    purpleLionDarknessActive = true;
+                    const transitionProgress = Math.min(1, (purpleLionOnScreenTimer - 3) / 0.2);
+                    const darknessAlpha = 0.95 * transitionProgress;
+
+                    const centerX = app.screen.width / 2;
+                    const centerY = app.screen.height / 2;
+                    const holeRadius = 200; // Clear area around player
+
+                    purpleLionDarknessOverlay.clear();
+
+                    // Draw the full screen rectangle
+                    purpleLionDarknessOverlay.rect(0, 0, app.screen.width, app.screen.height);
+                    purpleLionDarknessOverlay.fill({ color: 0x000000, alpha: darknessAlpha });
+
+                    // Cut a hole in the center around the player
+                    purpleLionDarknessOverlay.circle(centerX, centerY, holeRadius);
+                    purpleLionDarknessOverlay.cut();
+
+                    purpleLionSpotlight.clear();
+                }
+            } else {
+                // Purple lion not on screen
+                purpleLionOnScreenTimer = 0;
+
+                // If darkness was active, start counting off-screen time
+                if (purpleLionDarknessActive) {
+                    purpleLionOffScreenTimer += delta / 60;
+
+                    // After 3 seconds off screen, fade out over 0.5 seconds
+                    if (purpleLionOffScreenTimer >= 3) {
+                        const fadeOutProgress = Math.min(1, (purpleLionOffScreenTimer - 3) / 0.5);
+                        const darknessAlpha = 0.95 * (1 - fadeOutProgress); // Fade from 0.95 to 0
+
+                        if (darknessAlpha > 0.01) {
+                            const centerX = app.screen.width / 2;
+                            const centerY = app.screen.height / 2;
+                            const holeRadius = 200;
+
+                            purpleLionDarknessOverlay.clear();
+
+                            // Draw the full screen rectangle with fading alpha
+                            purpleLionDarknessOverlay.rect(0, 0, app.screen.width, app.screen.height);
+                            purpleLionDarknessOverlay.fill({ color: 0x000000, alpha: darknessAlpha });
+
+                            // Cut a hole in the center around the player
+                            purpleLionDarknessOverlay.circle(centerX, centerY, holeRadius);
+                            purpleLionDarknessOverlay.cut();
+                        } else {
+                            // Fully faded out - clear and deactivate
+                            purpleLionDarknessOverlay.clear();
+                            purpleLionSpotlight.clear();
+                            purpleLionDarknessActive = false;
+                            purpleLionOffScreenTimer = 0;
+                        }
+                    }
+                } else {
+                    // Darkness not active, just clear everything
+                    purpleLionDarknessOverlay.clear();
+                    purpleLionSpotlight.clear();
+                }
+            }
+
+            // Update chunks based on player position
+            updateChunks(player.sprite.x, player.sprite.y);
+
+            // Animate bobbing ingredients on altars (both in decorationContainer and chunk containers)
+            // Reuse 'time' variable from above for consistency
+
+            // Bob ingredients and cake in decorationContainer (origin altars)
+            if (decorationContainer) {
+                decorationContainer.children.forEach(sprite => {
+                    if (sprite.userData && (sprite.userData.type === 'ingredient' || sprite.userData.type === 'origin_ingredient')) {
+                        const bobPhase = sprite.userData.bobPhase || 0;
+                        const bobAmount = 8; // Pixels to bob up and down
+                        const bobSpeed = 4.5; // Speed of bobbing (3x faster: 1.5 * 3)
+                        const offset = Math.sin((time + bobPhase) * bobSpeed) * bobAmount;
+                        sprite.y = sprite.userData.bobStartY + offset;
+                    } else if (sprite.userData && sprite.userData.type === 'cake') {
+                        const bobPhase = sprite.userData.bobPhase || 0;
+                        const bobAmount = 15; // Bigger bob for dramatic effect
+                        const bobSpeed = 3; // Slower bob
+                        const offset = Math.sin((time + bobPhase) * bobSpeed) * bobAmount;
+                        sprite.y = sprite.userData.bobStartY + offset;
+                    }
+                });
+            }
+
+            // Bob ingredients in loaded decoration chunks
+            for (const [chunkKey, chunkContainer] of loadedDecorationChunks) {
+                chunkContainer.children.forEach(sprite => {
+                    if (sprite.userData && sprite.userData.type === 'ingredient') {
+                        const bobPhase = sprite.userData.bobPhase || 0;
+                        const bobAmount = 8;
+                        const bobSpeed = 4.5;
+                        const offset = Math.sin((time + bobPhase) * bobSpeed) * bobAmount;
+                        sprite.y = sprite.userData.bobStartY + offset;
+                    }
+                });
+            }
+
+            // Check for collision with victory cake
+            if (cakeSprite && player && !victoryText) {
+                const cakeCollisionRadius = 80; // Increased radius
+                const dx = player.sprite.x - cakeSprite.x;
+                const dy = player.sprite.y - cakeSprite.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                // Debug logging every 60 frames (once per second at 60fps)
+                if (Math.floor(time * 60) % 60 === 0) {
+                    console.log(`[Victory Debug] Player: (${player.sprite.x.toFixed(0)}, ${player.sprite.y.toFixed(0)}), Cake: (${cakeSprite.x.toFixed(0)}, ${cakeSprite.y.toFixed(0)}), Distance: ${distance.toFixed(0)}`);
+                }
+
+                if (distance < cakeCollisionRadius) {
+                    console.log('[Victory] Player touched the cake! VICTORY!');
+
+                    // Create black background overlay
+                    const blackBg = document.createElement('div');
+                    blackBg.style.position = 'fixed';
+                    blackBg.style.top = '0';
+                    blackBg.style.left = '0';
+                    blackBg.style.width = '100%';
+                    blackBg.style.height = '100%';
+                    blackBg.style.backgroundColor = 'rgba(0, 0, 0, 0.95)';
+                    blackBg.style.zIndex = '10000';
+                    blackBg.style.opacity = '0';
+                    blackBg.style.transition = 'opacity 1.5s ease-in';
+                    document.body.appendChild(blackBg);
+
+                    // Create fireworks canvas
+                    const fireworksCanvas = document.createElement('canvas');
+                    fireworksCanvas.width = window.innerWidth;
+                    fireworksCanvas.height = window.innerHeight;
+                    fireworksCanvas.style.position = 'fixed';
+                    fireworksCanvas.style.top = '0';
+                    fireworksCanvas.style.left = '0';
+                    fireworksCanvas.style.width = '100%';
+                    fireworksCanvas.style.height = '100%';
+                    fireworksCanvas.style.zIndex = '10001';
+                    fireworksCanvas.style.pointerEvents = 'none';
+                    document.body.appendChild(fireworksCanvas);
+
+                    const ctx = fireworksCanvas.getContext('2d');
+                    const fireworks = [];
+                    const particles = [];
+
+                    class Firework {
+                        constructor() {
+                            this.x = Math.random() * fireworksCanvas.width;
+                            this.y = fireworksCanvas.height;
+                            this.targetY = Math.random() * fireworksCanvas.height * 0.5;
+                            this.speed = Math.random() * 3 + 5;
+                            this.exploded = false;
+                            this.hue = Math.random() * 360;
+                        }
+
+                        update() {
+                            if (!this.exploded) {
+                                this.y -= this.speed;
+                                if (this.y <= this.targetY) {
+                                    this.exploded = true;
+                                    this.explode();
+                                }
+                            }
+                        }
+
+                        explode() {
+                            const particleCount = 80;
+                            for (let i = 0; i < particleCount; i++) {
+                                particles.push(new Particle(this.x, this.y, this.hue));
+                            }
+                        }
+
+                        draw() {
+                            if (!this.exploded) {
+                                ctx.beginPath();
+                                ctx.arc(this.x, this.y, 3, 0, Math.PI * 2);
+                                ctx.fillStyle = `hsl(${this.hue}, 100%, 50%)`;
+                                ctx.fill();
+                            }
+                        }
+                    }
+
+                    class Particle {
+                        constructor(x, y, hue) {
+                            this.x = x;
+                            this.y = y;
+                            this.hue = hue + Math.random() * 50 - 25;
+                            const angle = Math.random() * Math.PI * 2;
+                            const velocity = Math.random() * 8 + 2;
+                            this.vx = Math.cos(angle) * velocity;
+                            this.vy = Math.sin(angle) * velocity;
+                            this.alpha = 1;
+                            this.decay = Math.random() * 0.015 + 0.01;
+                            this.gravity = 0.15;
+                        }
+
+                        update() {
+                            this.vx *= 0.98;
+                            this.vy *= 0.98;
+                            this.vy += this.gravity;
+                            this.x += this.vx;
+                            this.y += this.vy;
+                            this.alpha -= this.decay;
+                        }
+
+                        draw() {
+                            ctx.save();
+                            ctx.globalAlpha = this.alpha;
+                            ctx.beginPath();
+                            ctx.arc(this.x, this.y, 2, 0, Math.PI * 2);
+                            ctx.fillStyle = `hsl(${this.hue}, 100%, 60%)`;
+                            ctx.fill();
+                            ctx.restore();
+                        }
+                    }
+
+                    function animateFireworks() {
+                        ctx.fillStyle = 'rgba(0, 0, 0, 0.1)';
+                        ctx.fillRect(0, 0, fireworksCanvas.width, fireworksCanvas.height);
+
+                        // Launch new fireworks randomly
+                        if (Math.random() < 0.05) {
+                            fireworks.push(new Firework());
+                        }
+
+                        // Update and draw fireworks
+                        for (let i = fireworks.length - 1; i >= 0; i--) {
+                            fireworks[i].update();
+                            fireworks[i].draw();
+                            if (fireworks[i].exploded) {
+                                fireworks.splice(i, 1);
+                            }
+                        }
+
+                        // Update and draw particles
+                        for (let i = particles.length - 1; i >= 0; i--) {
+                            particles[i].update();
+                            particles[i].draw();
+                            if (particles[i].alpha <= 0) {
+                                particles.splice(i, 1);
+                            }
+                        }
+
+                        requestAnimationFrame(animateFireworks);
+                    }
+
+                    animateFireworks();
+
+                    // Create victory text
+                    victoryText = document.createElement('div');
+                    victoryText.innerHTML = 'Happy Birthday Momma!<br>I love you!';
+                    victoryText.style.position = 'fixed';
+                    victoryText.style.top = '50%';
+                    victoryText.style.left = '50%';
+                    victoryText.style.transform = 'translate(-50%, -50%)';
+                    victoryText.style.fontSize = '72px';
+                    victoryText.style.fontWeight = 'bold';
+                    victoryText.style.color = '#ffdd00';
+                    victoryText.style.textAlign = 'center';
+                    victoryText.style.textShadow = '4px 4px 8px #000000, -4px -4px 8px #000000, 4px -4px 8px #000000, -4px 4px 8px #000000';
+                    victoryText.style.zIndex = '10002';
+                    victoryText.style.pointerEvents = 'none';
+                    victoryText.style.opacity = '0';
+                    victoryText.style.transition = 'opacity 1.5s ease-in';
+
+                    document.body.appendChild(victoryText);
+                    console.log('[Victory] Victory HTML overlay with fireworks created');
+
+                    // Trigger fade in
+                    setTimeout(() => {
+                        blackBg.style.opacity = '1';
+                        victoryText.style.opacity = '1';
+                        console.log('[Victory] Fading in victory overlay...');
+                    }, 50);
+                }
+            }
+
+            // Depth sorting with proper layering:
+            // Layer 1 (lowest): Altars (-1000)
+            // Layer 2: Rocks (0 to 10000) - always behind everything
+            // Layer 3: Bushes (10000 + Y)
+            // Layer 4: Player (20000 + Y)
+            // Layer 5 (highest): Trees (30000 + Y)
+            const playerY = player.sprite.y;
+
+            // Depth sort in decorationContainer (origin altars)
+            if (decorationContainer) {
+                decorationContainer.children.forEach(sprite => {
+                    if (sprite.userData && sprite.userData.isDepthSorted) {
+                        const spriteBottom = sprite.y;
+                        const spriteType = sprite.userData.type;
+
+                        // Altars always render behind everything
+                        if (spriteType === 'altar' || spriteType === 'origin_altar') {
+                            sprite.zIndex = -1000;
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                        // Bushes: Layer 3 (10000 base + Y position)
+                        else if (spriteType === 'shrub') {
+                            sprite.zIndex = 10000 + spriteBottom;
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                        // Trees: Layer 5 (30000 base + Y position)
+                        else if (spriteType === 'tree') {
+                            sprite.zIndex = 30000 + spriteBottom;
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                        // Rocks: Layer 2 (fixed at base, no Y sorting needed)
+                        else if (spriteType === 'rock') {
+                            sprite.zIndex = 500 + spriteBottom; // Low layer, still Y-sorted
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                    }
+                });
+
+                decorationContainer.sortChildren();
+            }
+
+            // Depth sort objects in loaded decoration chunks
+            for (const [chunkKey, chunkContainer] of loadedDecorationChunks) {
+                chunkContainer.children.forEach(sprite => {
+                    if (sprite.userData && sprite.userData.isDepthSorted) {
+                        const spriteBottom = sprite.y;
+                        const spriteType = sprite.userData.type;
+
+                        // Altars always render behind everything
+                        if (spriteType === 'altar') {
+                            sprite.zIndex = -1000;
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                        // Bushes: Layer 3 (10000 base + Y position)
+                        else if (spriteType === 'shrub') {
+                            sprite.zIndex = 10000 + spriteBottom;
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                        // Trees: Layer 5 (30000 base + Y position)
+                        else if (spriteType === 'tree') {
+                            sprite.zIndex = 30000 + spriteBottom;
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                        // Rocks: Layer 2 (low layer, Y-sorted)
+                        else if (spriteType === 'rock') {
+                            sprite.zIndex = 500 + spriteBottom;
+                            if (sprite.userData.shadow) {
+                                sprite.userData.shadow.zIndex = sprite.zIndex - 1;
+                            }
+                        }
+                    }
+                });
+
+                // Don't sort children within chunks - world handles global sorting
+            }
+
+            // Let world container sort ALL children globally
+            world.sortChildren();
+
+            // Update player z-index based on Y position
+            // Player in Layer 4 (20000 base + Y position) - between bushes and trees
+            if (player && player.sprite) {
+                player.sprite.zIndex = 20000 + playerY;
+                // Update player shadow z-index
+                if (player.sprite.userData && player.sprite.userData.shadow) {
+                    player.sprite.userData.shadow.zIndex = player.sprite.zIndex - 1;
+                }
+            }
+
+            // Update camera with pixel snapping for crisp rendering
+            const targetX = app.screen.width / 2 - player.sprite.x;
+            const targetY = app.screen.height / 2 - player.sprite.y;
+
+            world.x += (targetX - world.x) * camera.smoothness;
+            world.y += (targetY - world.y) * camera.smoothness;
+
+            // Snap world position to whole pixels to prevent jittering
+            world.x = Math.round(world.x);
+            world.y = Math.round(world.y);
+
+            // Update stealth meter
+            if (stealthMeterText && stealthMeterBar) {
+                const stealthPercent = calculateStealthPercentage();
+
+                stealthMeterText.text = `Stealth: ${stealthPercent}%`;
+
+                // Update meter color based on stealth (inverted - high stealth is good)
+                if (stealthPercent >= 70) {
+                    stealthMeterText.style.fill = 0x00ff00; // Green - well hidden
+                } else if (stealthPercent >= 40) {
+                    stealthMeterText.style.fill = 0xffff00; // Yellow - moderately hidden
+                } else {
+                    stealthMeterText.style.fill = 0xff0000; // Red - exposed
+                }
+
+                // Draw meter bar
+                stealthMeterBar.clear();
+                const stealthBarWidth = (stealthPercent / 100) * 200;
+
+                // Color gradient based on stealth
+                let stealthBarColor;
+                if (stealthPercent >= 70) {
+                    stealthBarColor = 0x00ff00; // Green
+                } else if (stealthPercent >= 40) {
+                    stealthBarColor = 0xffaa00; // Orange
+                } else {
+                    stealthBarColor = 0xff0000; // Red
+                }
+
+                stealthMeterBar.rect(12, app.screen.height - 68, stealthBarWidth, 16);
+                stealthMeterBar.fill(stealthBarColor);
+            }
+
+            // Update stamina meter
+            if (staminaMeterText && staminaMeterBar && player) {
+                const staminaPercent = Math.round((player.stamina / player.maxStamina) * 100);
+
+                staminaMeterText.text = `Stamina: ${staminaPercent}%`;
+
+                // Update meter color based on stamina
+                if (staminaPercent >= 60) {
+                    staminaMeterText.style.fill = 0x00aaff; // Blue - plenty of stamina
+                } else if (staminaPercent >= 30) {
+                    staminaMeterText.style.fill = 0xffaa00; // Orange - low stamina
+                } else {
+                    staminaMeterText.style.fill = 0xff0000; // Red - exhausted
+                }
+
+                // Draw stamina bar
+                staminaMeterBar.clear();
+                const staminaBarWidth = (staminaPercent / 100) * 200;
+
+                let staminaBarColor;
+                if (staminaPercent >= 60) {
+                    staminaBarColor = 0x00aaff; // Blue
+                } else if (staminaPercent >= 30) {
+                    staminaBarColor = 0xffaa00; // Orange
+                } else {
+                    staminaBarColor = 0xff6666; // Light red
+                }
+
+                staminaMeterBar.rect(12, app.screen.height - 138, staminaBarWidth, 16);
+                staminaMeterBar.fill(staminaBarColor);
+            }
+        }
+
+        // Start the game
+        initGame().then(() => {
+            // Input handling - set up after player is initialized
+            window.addEventListener('keydown', (e) => {
+                if (!player) return;
+
+                // Debug cheat: Ctrl+Alt+K to autocomplete all ingredients and spawn cake
+                if (e.ctrlKey && e.altKey && e.key === 'k') {
+                    console.log('[CHEAT] Ctrl+Alt+K pressed - Autocompleting all ingredients!');
+
+                    // Activate all origin altars
+                    originAltars.forEach(altarData => {
+                        if (!altarData.isActive) {
+                            // Unmute the origin ingredient
+                            altarData.ingredient.tint = 0xffffff;
+                            altarData.ingredient.userData.isBlackened = false;
+
+                            // Activate the altar
+                            altarData.isActive = true;
+
+                            // Create line from altar to origin
+                            const line = new PIXI.Graphics();
+                            line.moveTo(altarData.altar.x, altarData.altar.y);
+                            line.lineTo(0, 0);
+                            line.stroke({ width: 3, color: 0xffdd00, alpha: 0.6 });
+                            lineContainer.addChild(line);
+                            altarData.line = line;
+                        }
+                    });
+
+                    // Spawn the victory cake if not already spawned
+                    if (!cakeSprite) {
+                        console.log('[CHEAT] Spawning victory cake at origin (0, 0)...');
+                        PIXI.Assets.load('99_fruits_and_nuts/fruits_png/strawberry.png').then(cakeTexture => {
+                            cakeSprite = new PIXI.Sprite(cakeTexture);
+                            cakeSprite.anchor.set(0.5, 0.5);
+                            cakeSprite.scale.set(2.0);
+                            cakeSprite.x = 0;
+                            cakeSprite.y = 0;
+                            cakeSprite.zIndex = 5000;
+
+                            cakeSprite.userData = {
+                                type: 'cake',
+                                bobStartY: 0,
+                                bobPhase: 0
+                            };
+
+                            decorationContainer.addChild(cakeSprite);
+                            console.log(`[CHEAT] Victory cake spawned! Position: (${cakeSprite.x}, ${cakeSprite.y}), z-index: ${cakeSprite.zIndex}, visible: ${cakeSprite.visible}`);
+                        }).catch(err => {
+                            console.error('[CHEAT] Failed to load cake texture:', err);
+                        });
+                    } else {
+                        console.log('[CHEAT] Cake already spawned!');
+                    }
+
+                    return;
+                }
+
+                // Handle Shift separately to avoid key state issues
+                if (e.key === 'Shift') {
+                    player.keys['Shift'] = true;
+                    return;
+                }
+
+                // Handle spacebar to drop item
+                if (e.key === ' ') {
+                    console.log(`[Drop] Spacebar pressed. carriedItem: ${carriedItem ? 'YES' : 'NO'}`);
+                    if (carriedItem) {
+                        try {
+                            e.preventDefault(); // Prevent default spacebar behavior
+                            console.log(`[Drop] Dropping item at player position (${player.sprite.x}, ${player.sprite.y})`);
+                            console.log(`[Drop] Item current state - visible: ${carriedItem.visible}, x: ${carriedItem.x}, y: ${carriedItem.y}, zIndex: ${carriedItem.zIndex}`);
+                            console.log(`[Drop] Item parent: ${carriedItem.parent ? 'HAS PARENT' : 'NO PARENT'}`);
+
+                            // Drop the item above the player
+                            console.log(`[Drop] Setting item position...`);
+                            carriedItem.x = player.sprite.x;
+                            carriedItem.y = player.sprite.y - 50; // Drop above player to avoid immediate re-pickup
+                            carriedItem.userData.bobStartY = carriedItem.y;
+                            carriedItem.zIndex = player.sprite.zIndex + 50; // Make sure it's visible
+                            console.log(`[Drop] Setting item visible...`);
+                            carriedItem.visible = true;
+                            console.log(`[Drop] Item new state - visible: ${carriedItem.visible}, x: ${carriedItem.x}, y: ${carriedItem.y}, zIndex: ${carriedItem.zIndex}`);
+
+                            // Remove carried item icon
+                            console.log(`[Drop] Removing icon...`);
+                            if (carriedItemIcon) {
+                                decorationContainer.removeChild(carriedItemIcon);
+                                console.log(`[Drop] Icon removed from container`);
+                                carriedItemIcon = null;
+                                console.log(`[Drop] Icon reference cleared`);
+                            }
+
+                            console.log(`[Drop] Clearing carriedItem reference...`);
+                            const droppedItem = carriedItem; // Keep reference for logging
+                            carriedItem = null;
+                            pickupCooldown = 0.5; // Half-second cooldown before picking up again
+                            console.log(`[Drop] Item dropped successfully at (${droppedItem.x}, ${droppedItem.y}), visible: ${droppedItem.visible}, cooldown set to 0.5s`);
+                        } catch (error) {
+                            console.error(`[Drop] ERROR during drop:`, error);
+                        }
+                    }
+                    return;
+                }
+
+                player.keys[e.key] = true;
+            });
+
+            window.addEventListener('keyup', (e) => {
+                if (!player) return;
+
+                // Handle Shift separately to avoid key state issues
+                if (e.key === 'Shift') {
+                    player.keys['Shift'] = false;
+                    return;
+                }
+
+                player.keys[e.key] = false;
+            });
+
+            // Touch controls for mobile
+            window.addEventListener('touchstart', (e) => {
+                if (!player) return;
+
+                const touch = e.touches[0];
+                touchStartPos = { x: touch.clientX, y: touch.clientY };
+                touchCurrentPos = { x: touch.clientX, y: touch.clientY };
+                isTouching = true;
+
+                // Short tap (no movement) acts as spacebar (drop item)
+                // We'll check this on touchend
+            });
+
+            window.addEventListener('touchmove', (e) => {
+                if (!player || !isTouching) return;
+
+                e.preventDefault(); // Prevent scrolling
+
+                const touch = e.touches[0];
+                touchCurrentPos = { x: touch.clientX, y: touch.clientY };
+
+                // Calculate swipe direction
+                const dx = touchCurrentPos.x - touchStartPos.x;
+                const dy = touchCurrentPos.y - touchStartPos.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                // Only register as movement if moved at least 20 pixels
+                if (distance > 20) {
+                    // Normalize direction
+                    const normalizedX = dx / distance;
+                    const normalizedY = dy / distance;
+
+                    // Clear all movement keys first
+                    player.keys['w'] = false;
+                    player.keys['s'] = false;
+                    player.keys['a'] = false;
+                    player.keys['d'] = false;
+                    player.keys['ArrowUp'] = false;
+                    player.keys['ArrowDown'] = false;
+                    player.keys['ArrowLeft'] = false;
+                    player.keys['ArrowRight'] = false;
+
+                    // Set keys based on swipe direction
+                    if (Math.abs(normalizedX) > Math.abs(normalizedY)) {
+                        // Horizontal movement dominant
+                        if (normalizedX > 0) {
+                            player.keys['d'] = true; // Right
+                        } else {
+                            player.keys['a'] = true; // Left
+                        }
+                    } else {
+                        // Vertical movement dominant
+                        if (normalizedY > 0) {
+                            player.keys['s'] = true; // Down
+                        } else {
+                            player.keys['w'] = true; // Up
+                        }
+                    }
+                }
+            });
+
+            window.addEventListener('touchend', (e) => {
+                if (!player) return;
+
+                // Check if it was a tap (no significant movement)
+                if (touchStartPos && touchCurrentPos) {
+                    const dx = touchCurrentPos.x - touchStartPos.x;
+                    const dy = touchCurrentPos.y - touchStartPos.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+
+                    // Tap detected (less than 20 pixels movement) - drop item
+                    if (distance < 20 && carriedItem) {
+                        console.log(`[Drop] Touch tap detected. Dropping item.`);
+                        try {
+                            carriedItem.x = player.sprite.x;
+                            carriedItem.y = player.sprite.y - 50;
+                            carriedItem.userData.bobStartY = carriedItem.y;
+                            carriedItem.zIndex = player.sprite.zIndex + 50;
+                            carriedItem.visible = true;
+
+                            if (carriedItemIcon) {
+                                decorationContainer.removeChild(carriedItemIcon);
+                                carriedItemIcon = null;
+                            }
+
+                            carriedItem = null;
+                            pickupCooldown = 0.5;
+                            console.log(`[Drop] Item dropped via touch tap`);
+                        } catch (error) {
+                            console.error(`[Drop] ERROR during touch drop:`, error);
+                        }
+                    }
+                }
+
+                // Clear all movement keys
+                player.keys['w'] = false;
+                player.keys['s'] = false;
+                player.keys['a'] = false;
+                player.keys['d'] = false;
+                player.keys['ArrowUp'] = false;
+                player.keys['ArrowDown'] = false;
+                player.keys['ArrowLeft'] = false;
+                player.keys['ArrowRight'] = false;
+
+                isTouching = false;
+                touchStartPos = null;
+                touchCurrentPos = null;
+            });
+
+            // Handle touch cancel (e.g., when a phone call comes in)
+            window.addEventListener('touchcancel', (e) => {
+                if (!player) return;
+
+                // Clear all movement keys
+                player.keys['w'] = false;
+                player.keys['s'] = false;
+                player.keys['a'] = false;
+                player.keys['d'] = false;
+                player.keys['ArrowUp'] = false;
+                player.keys['ArrowDown'] = false;
+                player.keys['ArrowLeft'] = false;
+                player.keys['ArrowRight'] = false;
+
+                isTouching = false;
+                touchStartPos = null;
+                touchCurrentPos = null;
+            });
+        });
+    </script>
+</body>
+</html>

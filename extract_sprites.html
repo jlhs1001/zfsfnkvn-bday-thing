@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sprite Extractor</title>
+    <style>
+        body {
+            font-family: monospace;
+            padding: 20px;
+            background: #222;
+            color: #fff;
+        }
+        canvas {
+            border: 2px solid #fff;
+            margin: 10px;
+            image-rendering: pixelated;
+        }
+        .section {
+            margin: 20px 0;
+            padding: 20px;
+            background: #333;
+            border-radius: 8px;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        .sprite-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        .sprite-item {
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <h1>Sprite Sheet Extractor</h1>
+    <p>This tool will extract individual sprites and let you download them as separate PNG files.</p>
+
+    <div class="section">
+        <h2>1. View Spritesheets</h2>
+        <button onclick="loadSpritesheets()">Load Spritesheets</button>
+        <div id="preview"></div>
+    </div>
+
+    <div class="section">
+        <h2>2. Define & Extract Sprites</h2>
+        <button onclick="extractAllSprites()">Extract All Sprites</button>
+        <div id="extracted" class="sprite-grid"></div>
+    </div>
+
+    <script>
+        let plantImg, propsImg, grassImg;
+
+        async function loadSpritesheets() {
+            const preview = document.getElementById('preview');
+            preview.innerHTML = '<p>Loading...</p>';
+
+            try {
+                // Load Plant spritesheet
+                plantImg = await loadImage('Pixel Art Top Down - Basic v1.2.2/Texture/TX Plant.png');
+
+                // Load Props spritesheet
+                propsImg = await loadImage('Pixel Art Top Down - Basic v1.2.2/Texture/TX Props.png');
+
+                // Load Grass tileset
+                grassImg = await loadImage('Pixel Art Top Down - Basic v1.2.2/Texture/TX Tileset Grass.png');
+
+                preview.innerHTML = '';
+
+                // Display loaded images
+                displayImage(plantImg, 'Plant Spritesheet', preview);
+                displayImage(propsImg, 'Props Spritesheet', preview);
+                displayImage(grassImg, 'Grass Tileset', preview);
+
+            } catch (error) {
+                preview.innerHTML = `<p style="color: red;">Error loading spritesheets: ${error.message}</p>`;
+            }
+        }
+
+        function loadImage(src) {
+            return new Promise((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = reject;
+                img.src = src;
+            });
+        }
+
+        function displayImage(img, title, container) {
+            const div = document.createElement('div');
+            div.innerHTML = `<h3>${title} (${img.width}x${img.height})</h3>`;
+
+            const canvas = document.createElement('canvas');
+            canvas.width = img.width;
+            canvas.height = img.height;
+            canvas.style.width = (img.width * 3) + 'px';
+            canvas.style.height = (img.height * 3) + 'px';
+
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+
+            div.appendChild(canvas);
+            container.appendChild(div);
+        }
+
+        function extractAllSprites() {
+            const extracted = document.getElementById('extracted');
+            extracted.innerHTML = '<p>Extracting sprites...</p>';
+
+            // Define sprite regions for each spritesheet
+            // Based on common pixel art top-down pack layouts
+            const plantSprites = [
+                // Adjust these based on actual spritesheet layout
+                { name: 'grass_tuft_1', x: 0, y: 0, w: 16, h: 16 },
+                { name: 'grass_tuft_2', x: 16, y: 0, w: 16, h: 16 },
+                { name: 'grass_tuft_3', x: 32, y: 0, w: 16, h: 16 },
+                { name: 'grass_tuft_4', x: 48, y: 0, w: 16, h: 16 },
+                { name: 'grass_tuft_5', x: 64, y: 0, w: 16, h: 16 },
+                { name: 'flower_1', x: 0, y: 16, w: 16, h: 16 },
+                { name: 'flower_2', x: 16, y: 16, w: 16, h: 16 },
+                { name: 'flower_3', x: 32, y: 16, w: 16, h: 16 },
+                { name: 'bush_1', x: 0, y: 32, w: 16, h: 16 },
+                { name: 'bush_2', x: 16, y: 32, w: 16, h: 16 },
+                { name: 'bush_3', x: 32, y: 32, w: 16, h: 16 },
+                { name: 'plant_1', x: 0, y: 48, w: 16, h: 32 },
+                { name: 'plant_2', x: 16, y: 48, w: 16, h: 32 },
+                { name: 'plant_3', x: 32, y: 48, w: 32, h: 32 },
+                { name: 'tree_1', x: 0, y: 80, w: 48, h: 48 },
+                { name: 'tree_2', x: 48, y: 80, w: 48, h: 48 },
+            ];
+
+            const propSprites = [
+                { name: 'rock_1', x: 0, y: 0, w: 16, h: 16 },
+                { name: 'rock_2', x: 16, y: 0, w: 16, h: 16 },
+                { name: 'rock_3', x: 32, y: 0, w: 16, h: 16 },
+                { name: 'rock_4', x: 48, y: 0, w: 16, h: 16 },
+                { name: 'rock_5', x: 0, y: 16, w: 32, h: 32 },
+                { name: 'rock_6', x: 32, y: 16, w: 32, h: 32 },
+            ];
+
+            const grassTiles = [
+                { name: 'grass_tile', x: 0, y: 0, w: 32, h: 32 },
+            ];
+
+            extracted.innerHTML = '';
+
+            // Extract plant sprites
+            if (plantImg) {
+                const section = document.createElement('div');
+                section.innerHTML = '<h3>Plant Sprites</h3>';
+                plantSprites.forEach(sprite => {
+                    if (sprite.x + sprite.w <= plantImg.width && sprite.y + sprite.h <= plantImg.height) {
+                        extractAndDisplay(plantImg, sprite, section);
+                    }
+                });
+                extracted.appendChild(section);
+            }
+
+            // Extract prop sprites
+            if (propsImg) {
+                const section = document.createElement('div');
+                section.innerHTML = '<h3>Prop Sprites</h3>';
+                propSprites.forEach(sprite => {
+                    if (sprite.x + sprite.w <= propsImg.width && sprite.y + sprite.h <= propsImg.height) {
+                        extractAndDisplay(propsImg, sprite, section);
+                    }
+                });
+                extracted.appendChild(section);
+            }
+
+            // Extract grass tile
+            if (grassImg) {
+                const section = document.createElement('div');
+                section.innerHTML = '<h3>Grass Tiles</h3>';
+                grassTiles.forEach(sprite => {
+                    if (sprite.x + sprite.w <= grassImg.width && sprite.y + sprite.h <= grassImg.height) {
+                        extractAndDisplay(grassImg, sprite, section);
+                    }
+                });
+                extracted.appendChild(section);
+            }
+        }
+
+        function extractAndDisplay(sourceImg, sprite, container) {
+            const canvas = document.createElement('canvas');
+            canvas.width = sprite.w;
+            canvas.height = sprite.h;
+
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(sourceImg, sprite.x, sprite.y, sprite.w, sprite.h, 0, 0, sprite.w, sprite.h);
+
+            const div = document.createElement('div');
+            div.className = 'sprite-item';
+
+            const displayCanvas = document.createElement('canvas');
+            displayCanvas.width = sprite.w;
+            displayCanvas.height = sprite.h;
+            displayCanvas.style.width = (sprite.w * 4) + 'px';
+            displayCanvas.style.height = (sprite.h * 4) + 'px';
+            displayCanvas.style.imageRendering = 'pixelated';
+
+            const displayCtx = displayCanvas.getContext('2d');
+            displayCtx.drawImage(canvas, 0, 0);
+
+            const label = document.createElement('div');
+            label.textContent = `${sprite.name} (${sprite.w}x${sprite.h})`;
+
+            const downloadBtn = document.createElement('button');
+            downloadBtn.textContent = 'Download';
+            downloadBtn.onclick = () => downloadSprite(canvas, sprite.name);
+
+            div.appendChild(displayCanvas);
+            div.appendChild(label);
+            div.appendChild(downloadBtn);
+            container.appendChild(div);
+        }
+
+        function downloadSprite(canvas, name) {
+            canvas.toBlob(blob => {
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${name}.png`;
+                a.click();
+                URL.revokeObjectURL(url);
+            });
+        }
+
+        // Auto-load on page load
+        window.addEventListener('load', () => {
+            setTimeout(loadSpritesheets, 500);
+        });
+    </script>
+</body>
+</html>

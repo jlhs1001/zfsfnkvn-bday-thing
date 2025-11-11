@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visual Sprite Editor</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1e1e1e;
+            color: #fff;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        h1 {
+            margin-bottom: 20px;
+        }
+        .controls {
+            background: #2d2d2d;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+        .control-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: inline-block;
+            width: 150px;
+            font-weight: bold;
+        }
+        input[type="file"] {
+            padding: 5px;
+        }
+        input[type="text"], input[type="number"] {
+            padding: 8px;
+            background: #1e1e1e;
+            border: 1px solid #444;
+            color: #fff;
+            border-radius: 4px;
+            width: 200px;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            background: #0d7377;
+            color: #fff;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        button:hover {
+            background: #14a085;
+        }
+        button.danger {
+            background: #d32f2f;
+        }
+        button.danger:hover {
+            background: #f44336;
+        }
+        .workspace {
+            display: flex;
+            gap: 20px;
+        }
+        .canvas-container {
+            flex: 1;
+            background: #2d2d2d;
+            padding: 20px;
+            border-radius: 8px;
+            position: relative;
+        }
+        #canvas {
+            border: 2px solid #444;
+            cursor: crosshair;
+            image-rendering: pixelated;
+            image-rendering: -moz-crisp-edges;
+            image-rendering: crisp-edges;
+            background: repeating-conic-gradient(#2d2d2d 0% 25%, #252525 0% 50%) 50% / 20px 20px;
+        }
+        .sidebar {
+            width: 350px;
+            background: #2d2d2d;
+            padding: 20px;
+            border-radius: 8px;
+            max-height: 80vh;
+            overflow-y: auto;
+        }
+        .sprite-list {
+            list-style: none;
+        }
+        .sprite-item {
+            background: #1e1e1e;
+            padding: 10px;
+            margin-bottom: 10px;
+            border-radius: 4px;
+            border-left: 4px solid #0d7377;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .sprite-item:hover {
+            background: #252525;
+        }
+        .sprite-item.selected {
+            background: #0d7377;
+            border-left-color: #14a085;
+        }
+        .sprite-info {
+            font-size: 12px;
+            color: #aaa;
+            margin-top: 5px;
+        }
+        .mode-selector {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+        .mode-btn {
+            flex: 1;
+            padding: 10px;
+            background: #1e1e1e;
+            border: 2px solid #444;
+        }
+        .mode-btn.active {
+            background: #0d7377;
+            border-color: #14a085;
+        }
+        .export-section {
+            margin-top: 20px;
+            padding-top: 20px;
+            border-top: 1px solid #444;
+        }
+        .zoom-controls {
+            margin-top: 10px;
+        }
+        .help {
+            background: #252525;
+            padding: 10px;
+            border-radius: 4px;
+            font-size: 12px;
+            margin-bottom: 15px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎨 Visual Sprite Editor</h1>
+
+        <div class="controls">
+            <div class="control-group">
+                <label>Load Spritesheet:</label>
+                <input type="file" id="fileInput" accept="image/*">
+            </div>
+            <div class="control-group">
+                <label>Current Sprite Name:</label>
+                <input type="text" id="spriteName" placeholder="e.g., grass_tuft_1">
+            </div>
+            <div class="help">
+                <strong>Instructions:</strong> Load an image, then click and drag on the canvas to define sprite regions.
+                Name each sprite and click "Add Sprite" to save it. Use the sidebar to manage your sprites.
+            </div>
+        </div>
+
+        <div class="workspace">
+            <div class="canvas-container">
+                <div class="zoom-controls">
+                    <label>Zoom:</label>
+                    <button onclick="setZoom(1)">1x</button>
+                    <button onclick="setZoom(2)">2x</button>
+                    <button onclick="setZoom(3)">3x</button>
+                    <button onclick="setZoom(4)">4x</button>
+                    <button onclick="setZoom(6)">6x</button>
+                    <span id="zoomLevel" style="margin-left: 10px;">Current: 3x</span>
+                </div>
+                <div style="margin-top: 10px; overflow: auto; max-height: 70vh;">
+                    <canvas id="canvas"></canvas>
+                </div>
+            </div>
+
+            <div class="sidebar">
+                <h2>Sprite Regions</h2>
+                <div class="mode-selector">
+                    <button class="mode-btn active" onclick="setMode('draw')">Draw Mode</button>
+                    <button class="mode-btn" onclick="setMode('select')">Select Mode</button>
+                    <button class="mode-btn" onclick="setMode('grid')">Grid Mode</button>
+                </div>
+
+                <div id="gridControls" style="display: none; background: #1e1e1e; padding: 15px; border-radius: 4px; margin-bottom: 10px;">
+                    <h3 style="margin-bottom: 10px; font-size: 14px;">Grid Settings</h3>
+                    <div style="margin-bottom: 8px;">
+                        <label style="width: 100px; font-size: 12px;">Sprite Width:</label>
+                        <input type="number" id="gridWidth" value="32" min="1" style="width: 80px;" oninput="updateGridPreview()">
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                        <label style="width: 100px; font-size: 12px;">Sprite Height:</label>
+                        <input type="number" id="gridHeight" value="32" min="1" style="width: 80px;" oninput="updateGridPreview()">
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                        <label style="width: 100px; font-size: 12px;">Columns:</label>
+                        <input type="number" id="gridColumns" value="5" min="1" style="width: 80px;" oninput="updateGridPreview()">
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                        <label style="width: 100px; font-size: 12px;">Rows:</label>
+                        <input type="number" id="gridRows" value="5" min="1" style="width: 80px;" oninput="updateGridPreview()">
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                        <label style="width: 100px; font-size: 12px;">Start X:</label>
+                        <input type="text" id="gridStartX" value="0" style="width: 80px;" oninput="updateGridPreview()">
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                        <label style="width: 100px; font-size: 12px;">Start Y:</label>
+                        <input type="text" id="gridStartY" value="0" style="width: 80px;" oninput="updateGridPreview()">
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                        <label style="width: 100px; font-size: 12px;">Base Name:</label>
+                        <input type="text" id="gridBaseName" value="sprite_" style="width: 120px;">
+                    </div>
+                    <button onclick="addGridSprites()" style="width: 100%; background: #28a745;">
+                        ➕ Add All Grid Sprites
+                    </button>
+                </div>
+
+                <button onclick="addCurrentSprite()" style="width: 100%; margin-bottom: 10px;">
+                    ➕ Add Current Sprite
+                </button>
+
+                <ul class="sprite-list" id="spriteList"></ul>
+
+                <div class="export-section">
+                    <h3>Export</h3>
+                    <button onclick="exportForGame()" style="width: 100%; margin-bottom: 5px; background: #28a745;">
+                        🎮 Copy for Game (Pixi.js)
+                    </button>
+                    <button onclick="exportJSON()" style="width: 100%; margin-bottom: 5px;">
+                        💾 Export Sprite Data (JSON)
+                    </button>
+                    <button onclick="exportCode()" style="width: 100%; margin-bottom: 5px;">
+                        📋 Copy JavaScript Code
+                    </button>
+                    <button onclick="importJSON()" style="width: 100%; margin-bottom: 5px;">
+                        📂 Import Sprite Data
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const fileInput = document.getElementById('fileInput');
+        const spriteNameInput = document.getElementById('spriteName');
+        const spriteList = document.getElementById('spriteList');
+
+        let image = null;
+        let sprites = [];
+        let currentRect = null;
+        let isDrawing = false;
+        let startX, startY;
+        let zoom = 3;
+        let mode = 'draw'; // 'draw', 'select', or 'grid'
+        let selectedSpriteIndex = -1;
+        let gridPreview = null;
+
+        fileInput.addEventListener('change', loadImage);
+        canvas.addEventListener('mousedown', handleMouseDown);
+        canvas.addEventListener('mousemove', handleMouseMove);
+        canvas.addEventListener('mouseup', handleMouseUp);
+
+        function loadImage(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                image = new Image();
+                image.onload = function() {
+                    // Set canvas to actual image dimensions (native resolution)
+                    canvas.width = image.width;
+                    canvas.height = image.height;
+                    canvas.style.width = (image.width * zoom) + 'px';
+                    canvas.style.height = (image.height * zoom) + 'px';
+
+                    // Disable image smoothing for crisp pixels
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.mozImageSmoothingEnabled = false;
+                    ctx.webkitImageSmoothingEnabled = false;
+                    ctx.msImageSmoothingEnabled = false;
+
+                    render();
+                };
+                image.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function handleMouseDown(e) {
+            const rect = canvas.getBoundingClientRect();
+            const x = Math.floor((e.clientX - rect.left) / zoom);
+            const y = Math.floor((e.clientY - rect.top) / zoom);
+
+            if (mode === 'draw') {
+                isDrawing = true;
+                startX = x;
+                startY = y;
+                currentRect = { x, y, w: 0, h: 0 };
+            } else if (mode === 'select') {
+                // Check if clicking on an existing sprite
+                for (let i = sprites.length - 1; i >= 0; i--) {
+                    const sprite = sprites[i];
+                    if (x >= sprite.x && x <= sprite.x + sprite.w &&
+                        y >= sprite.y && y <= sprite.y + sprite.h) {
+                        selectSprite(i);
+                        return;
+                    }
+                }
+                selectedSpriteIndex = -1;
+                updateSpriteList();
+            }
+        }
+
+        function handleMouseMove(e) {
+            if (!isDrawing || mode !== 'draw') return;
+
+            const rect = canvas.getBoundingClientRect();
+            const x = Math.floor((e.clientX - rect.left) / zoom);
+            const y = Math.floor((e.clientY - rect.top) / zoom);
+
+            currentRect.w = x - startX;
+            currentRect.h = y - startY;
+
+            render();
+        }
+
+        function handleMouseUp(e) {
+            if (!isDrawing || mode !== 'draw') return;
+
+            isDrawing = false;
+
+            // Normalize negative dimensions
+            if (currentRect.w < 0) {
+                currentRect.x = startX + currentRect.w;
+                currentRect.w = Math.abs(currentRect.w);
+            }
+            if (currentRect.h < 0) {
+                currentRect.y = startY + currentRect.h;
+                currentRect.h = Math.abs(currentRect.h);
+            }
+
+            // Only keep if it has some size
+            if (currentRect.w > 2 && currentRect.h > 2) {
+                render();
+            } else {
+                currentRect = null;
+                render();
+            }
+        }
+
+        function render() {
+            if (!image) return;
+
+            // Ensure image smoothing is disabled for crisp pixels
+            ctx.imageSmoothingEnabled = false;
+            ctx.mozImageSmoothingEnabled = false;
+            ctx.webkitImageSmoothingEnabled = false;
+            ctx.msImageSmoothingEnabled = false;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(image, 0, 0);
+
+            // Draw saved sprites
+            sprites.forEach((sprite, index) => {
+                ctx.strokeStyle = index === selectedSpriteIndex ? '#ffeb3b' : '#0d7377';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(sprite.x, sprite.y, sprite.w, sprite.h);
+
+                // Draw label
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+                ctx.fillRect(sprite.x, sprite.y - 20, sprite.name.length * 8 + 8, 20);
+                ctx.fillStyle = '#fff';
+                ctx.font = '12px monospace';
+                ctx.fillText(sprite.name, sprite.x + 4, sprite.y - 6);
+            });
+
+            // Draw current rect being drawn
+            if (currentRect && mode === 'draw') {
+                ctx.strokeStyle = '#ff5722';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([5, 5]);
+                ctx.strokeRect(currentRect.x, currentRect.y, currentRect.w, currentRect.h);
+                ctx.setLineDash([]);
+            }
+
+            // Draw grid preview
+            if (gridPreview && mode === 'grid') {
+                // Draw subtle background grid lines for entire image
+                ctx.strokeStyle = 'rgba(100, 100, 100, 0.3)';
+                ctx.lineWidth = 1;
+                ctx.setLineDash([]);
+
+                // Vertical lines every sprite width
+                for (let x = 0; x <= canvas.width; x += gridPreview.width) {
+                    ctx.beginPath();
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, canvas.height);
+                    ctx.stroke();
+                }
+
+                // Horizontal lines every sprite height
+                for (let y = 0; y <= canvas.height; y += gridPreview.height) {
+                    ctx.beginPath();
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(canvas.width, y);
+                    ctx.stroke();
+                }
+
+                // Highlight start X and Y lines
+                ctx.strokeStyle = 'rgba(255, 255, 0, 0.5)';
+                ctx.lineWidth = 2;
+
+                // Start X line (vertical)
+                ctx.beginPath();
+                ctx.moveTo(gridPreview.startX, 0);
+                ctx.lineTo(gridPreview.startX, canvas.height);
+                ctx.stroke();
+
+                // Start Y line (horizontal)
+                ctx.beginPath();
+                ctx.moveTo(0, gridPreview.startY);
+                ctx.lineTo(canvas.width, gridPreview.startY);
+                ctx.stroke();
+
+                // Draw green rectangles for actual sprite cells with coordinates
+                ctx.strokeStyle = '#00ff00';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([3, 3]);
+
+                for (let row = 0; row < gridPreview.rows; row++) {
+                    for (let col = 0; col < gridPreview.cols; col++) {
+                        const x = gridPreview.startX + (col * gridPreview.width);
+                        const y = gridPreview.startY + (row * gridPreview.height);
+
+                        // Only draw if within bounds
+                        if (x + gridPreview.width <= canvas.width && y + gridPreview.height <= canvas.height) {
+                            ctx.strokeRect(x, y, gridPreview.width, gridPreview.height);
+
+                            // Draw grid coordinates (col, row)
+                            ctx.fillStyle = 'rgba(0, 255, 0, 0.9)';
+                            ctx.font = 'bold 12px monospace';
+                            const coordText = `(${col},${row})`;
+                            ctx.fillText(coordText, x + 3, y + 14);
+                        }
+                    }
+                }
+
+                ctx.setLineDash([]);
+            }
+        }
+
+        function addCurrentSprite() {
+            if (!currentRect) {
+                alert('Please draw a sprite region first!');
+                return;
+            }
+
+            const name = spriteNameInput.value.trim();
+            if (!name) {
+                alert('Please enter a sprite name!');
+                return;
+            }
+
+            sprites.push({
+                name: name,
+                x: currentRect.x,
+                y: currentRect.y,
+                w: currentRect.w,
+                h: currentRect.h
+            });
+
+            // Auto-increment name if it ends with a number
+            const match = name.match(/^(.+?)(\d+)$/);
+            if (match) {
+                const baseName = match[1];
+                const number = parseInt(match[2]) + 1;
+                spriteNameInput.value = baseName + number;
+            }
+
+            currentRect = null;
+            selectedSpriteIndex = sprites.length - 1;
+            updateSpriteList();
+            render();
+        }
+
+        function selectSprite(index) {
+            selectedSpriteIndex = index;
+            spriteNameInput.value = sprites[index].name;
+            updateSpriteList();
+            render();
+        }
+
+        function deleteSprite(index) {
+            if (confirm(`Delete sprite "${sprites[index].name}"?`)) {
+                sprites.splice(index, 1);
+                selectedSpriteIndex = -1;
+                updateSpriteList();
+                render();
+            }
+        }
+
+        function updateSpriteList() {
+            spriteList.innerHTML = '';
+            sprites.forEach((sprite, index) => {
+                const li = document.createElement('li');
+                li.className = 'sprite-item' + (index === selectedSpriteIndex ? ' selected' : '');
+                li.innerHTML = `
+                    <strong>${sprite.name}</strong>
+                    <div class="sprite-info">
+                        Position: (${sprite.x}, ${sprite.y})<br>
+                        Size: ${sprite.w}×${sprite.h}
+                    </div>
+                    <button onclick="deleteSprite(${index})" class="danger" style="margin-top: 5px;">Delete</button>
+                `;
+                li.onclick = (e) => {
+                    if (e.target.tagName !== 'BUTTON') {
+                        selectSprite(index);
+                    }
+                };
+                spriteList.appendChild(li);
+            });
+        }
+
+        function setZoom(z) {
+            zoom = z;
+            if (image) {
+                canvas.style.width = (image.width * zoom) + 'px';
+                canvas.style.height = (image.height * zoom) + 'px';
+                render(); // Re-render to apply crisp scaling
+            }
+            document.getElementById('zoomLevel').textContent = `Current: ${zoom}x`;
+        }
+
+        function setMode(m) {
+            mode = m;
+            document.querySelectorAll('.mode-btn').forEach(btn => {
+                btn.classList.remove('active');
+            });
+            event.target.classList.add('active');
+
+            // Update cursor
+            if (mode === 'draw') {
+                canvas.style.cursor = 'crosshair';
+            } else if (mode === 'select') {
+                canvas.style.cursor = 'pointer';
+            } else if (mode === 'grid') {
+                canvas.style.cursor = 'default';
+            }
+
+            // Show/hide grid controls
+            document.getElementById('gridControls').style.display = mode === 'grid' ? 'block' : 'none';
+
+            // Update grid preview when switching to grid mode, clear otherwise
+            if (mode === 'grid') {
+                updateGridPreview();
+            } else {
+                gridPreview = null;
+                render();
+            }
+        }
+
+        function evaluateExpression(expr) {
+            try {
+                // Sanitize: only allow numbers, operators, parentheses, and whitespace
+                if (!/^[\d\s+\-*/().]+$/.test(expr)) {
+                    return 0;
+                }
+                // Safely evaluate using Function constructor
+                return Function('"use strict"; return (' + expr + ')')() || 0;
+            } catch (e) {
+                return 0;
+            }
+        }
+
+        function updateGridPreview() {
+            if (mode !== 'grid') return;
+
+            const width = parseInt(document.getElementById('gridWidth').value) || 32;
+            const height = parseInt(document.getElementById('gridHeight').value) || 32;
+            const cols = parseInt(document.getElementById('gridColumns').value) || 5;
+            const rows = parseInt(document.getElementById('gridRows').value) || 5;
+            const startXExpr = document.getElementById('gridStartX').value || '0';
+            const startYExpr = document.getElementById('gridStartY').value || '0';
+
+            // Evaluate expressions to get pixel offsets
+            const startX = Math.max(0, Math.floor(evaluateExpression(startXExpr)));
+            const startY = Math.max(0, Math.floor(evaluateExpression(startYExpr)));
+
+            gridPreview = {
+                width, height, cols, rows, startX, startY
+            };
+
+            render();
+        }
+
+        function addGridSprites() {
+            const width = parseInt(document.getElementById('gridWidth').value);
+            const height = parseInt(document.getElementById('gridHeight').value);
+            const cols = parseInt(document.getElementById('gridColumns').value);
+            const rows = parseInt(document.getElementById('gridRows').value);
+            const startXExpr = document.getElementById('gridStartX').value || '0';
+            const startYExpr = document.getElementById('gridStartY').value || '0';
+            const baseName = document.getElementById('gridBaseName').value.trim();
+
+            if (!baseName) {
+                alert('Please enter a base name for the sprites!');
+                return;
+            }
+
+            if (!image) {
+                alert('Please load an image first!');
+                return;
+            }
+
+            // Evaluate expressions to get pixel offsets
+            const startX = Math.max(0, Math.floor(evaluateExpression(startXExpr)));
+            const startY = Math.max(0, Math.floor(evaluateExpression(startYExpr)));
+
+            let count = 0;
+            let index = 1;
+
+            for (let row = 0; row < rows; row++) {
+                for (let col = 0; col < cols; col++) {
+                    const x = startX + (col * width);
+                    const y = startY + (row * height);
+
+                    // Check if sprite is within image bounds
+                    if (x + width <= image.width && y + height <= image.height) {
+                        sprites.push({
+                            name: `${baseName}${index}`,
+                            x: x,
+                            y: y,
+                            w: width,
+                            h: height
+                        });
+                        count++;
+                    }
+                    index++;
+                }
+            }
+
+            gridPreview = null;
+            updateSpriteList();
+            render();
+            alert(`Added ${count} sprites from grid!`);
+        }
+
+        function exportJSON() {
+            if (sprites.length === 0) {
+                alert('No sprites to export!');
+                return;
+            }
+
+            const data = {
+                spritesheet: fileInput.files[0]?.name || 'spritesheet.png',
+                sprites: sprites
+            };
+
+            const json = JSON.stringify(data, null, 2);
+            const blob = new Blob([json], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'sprite_data.json';
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        function exportCode() {
+            if (sprites.length === 0) {
+                alert('No sprites to export!');
+                return;
+            }
+
+            const code = `const sprites = [\n${sprites.map(s =>
+                `    { name: '${s.name}', x: ${s.x}, y: ${s.y}, width: ${s.w}, height: ${s.h} }`
+            ).join(',\n')}\n];`;
+
+            navigator.clipboard.writeText(code).then(() => {
+                alert('JavaScript code copied to clipboard!');
+            });
+        }
+
+        function exportForGame() {
+            if (sprites.length === 0) {
+                alert('No sprites to export!');
+                return;
+            }
+
+            const sheetName = fileInput.files[0]?.name || 'spritesheet.png';
+            const code = `// Sprite definitions for ${sheetName}\nconst spriteDefinitions = [\n${sprites.map(s =>
+                `    { name: '${s.name}', x: ${s.x}, y: ${s.y}, width: ${s.w}, height: ${s.h} }`
+            ).join(',\n')}\n];\n\n// Usage with Pixi.js:\n// const texture = await PIXI.Assets.load('path/to/${sheetName}');\n// spriteDefinitions.forEach(def => {\n//     const rect = new PIXI.Rectangle(def.x, def.y, def.width, def.height);\n//     const spriteTexture = new PIXI.Texture(texture.baseTexture, rect);\n//     const sprite = new PIXI.Sprite(spriteTexture);\n//     sprite.name = def.name;\n// });`;
+
+            navigator.clipboard.writeText(code).then(() => {
+                alert('Pixi.js sprite code copied to clipboard!\n\nPaste this into your index.html file.');
+            });
+        }
+
+        function importJSON() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'application/json';
+            input.onchange = (e) => {
+                const file = e.target.files[0];
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    try {
+                        const data = JSON.parse(event.target.result);
+                        sprites = data.sprites || [];
+                        updateSpriteList();
+                        render();
+                        alert(`Loaded ${sprites.length} sprites!`);
+                    } catch (error) {
+                        alert('Error parsing JSON: ' + error.message);
+                    }
+                };
+                reader.readAsText(file);
+            };
+            input.click();
+        }
+    </script>
+</body>
+</html>
